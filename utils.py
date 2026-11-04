@@ -206,7 +206,8 @@ def build_video_model(
     """
     if is_hub_video_backbone(model_version):  # V-JEPA 2, VideoMAE: a transformers encoder and a probe
         from src.video.hub_backbones import build_hub_video_model
-        return build_hub_video_model(model_version, num_classes, freeze_backbone, mode, use_peft, pooling, embed_size, lora_rank)
+        return build_hub_video_model(model_version, num_classes, freeze_backbone, mode, use_peft, pooling, embed_size, lora_rank,
+                                     added_layers=added_layers)
     if parse_pooling_spec(pooling)[0] in PROBE_ARCHITECTURES:
         raise ValueError(f"{pooling} applies to clip models with their own tokens (V-JEPA 2, VideoMAE). For {model_version}, "
                          "train a probe on cached features: extract_features.py, then train_feature_head.py.")

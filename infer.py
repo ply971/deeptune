@@ -117,8 +117,11 @@ def _load_new_data(args: argparse.Namespace):
 # --frame_cache: the folder is machine-specific, and only the resize it implied
 # belongs to the pipeline. The parser refuses abbreviations, because an abbreviated
 # flag would not count as given and the recorded value would silently replace it.
+# added_layers and embed_size shape the head (its embedding layer), so they come from the record too, as an
+# ensemble member's do (inference/ensemble.py); the defaults 2 and 1000 would rebuild another head.
 RECORDED_VIDEO_SETTINGS = ('num_frames', 'pooling', 'video_backend', 'temporal_sampling', 'clip_stride',
-                           'clip_duration_sec', 'motion_source', 'test_clips', 'test_crops', 'lora_rank', 'frame_cache_size', 'frame_resize')
+                           'clip_duration_sec', 'motion_source', 'test_clips', 'test_crops', 'lora_rank', 'frame_cache_size', 'frame_resize',
+                           'added_layers', 'embed_size')
 
 
 def _recorded_run_arguments(checkpoint: Path) -> dict:

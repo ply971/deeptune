@@ -123,9 +123,9 @@ and screen-reader support remain limited by Dear PyGui.
   finished `predictions.csv` tables; label-mapping verification and the licence choice. Shows
   `ensemble.json`, the metrics and the predictions.
 - **Features & Probes** - `extract_features.py` (streams, backbone, snippets, token grid, motion, decoder)
-  and `train_feature_head.py` (attentive or linear probe on the cached features, with its splits and
-  hyperparameters), each with its own launch button and reproducible command; shows the feature folder and
-  the probe's test metrics.
+  and `train_feature_head.py` (attentive or linear probe on the cached features, with its splits,
+  hyperparameters, added layers, embedding size and "Save embeddings"), each with its own launch button and
+  reproducible command; shows the feature folder and the probe's test metrics.
 
 The sidebar's **Device** applies to every run started from the app: `auto` (the GPU when there is one),
 `cpu` (hides the GPU from the run with `CUDA_VISIBLE_DEVICES=-1`), or `cuda:N`. Every log starts with the device

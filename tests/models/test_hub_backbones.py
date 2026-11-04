@@ -49,7 +49,9 @@ def test_frame_backbones_work_with_frame_pooling(version):
 
 
 def test_linear_probe_is_b1s_too():
-    model = build_video_model('vjepa2_tiny', 3, 2, 8, True, 'cls', pooling='linear_probe')
+    # One added layer: the pooled encoder features (width 24) are the embedding. With two, the DenseNet-style layer
+    # is (test_embedding_layers.py); this test used added_layers=2 before that layer existed for clip models.
+    model = build_video_model('vjepa2_tiny', 3, 1, 8, True, 'cls', pooling='linear_probe')
     assert isinstance(model.head, LinearProbe)
     assert model(_clip('vjepa2_tiny'), extract_embed=True).shape == (2, 24)
 

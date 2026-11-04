@@ -597,6 +597,12 @@ PROBE_OPTIONS = (
     Opt('--probe_width', INT, 'Probe width', 'attentive_probe (default 256).', 256, (), P_MAIN),
     Opt('--probe_depth', INT, 'Probe depth', 'attentive_probe, 1 to 4 (default 1).', 1, (), P_MAIN),
     Opt('--probe_heads', INT, 'Probe heads', 'attentive_probe (default 4).', 4, (), P_MAIN),
+    Opt('--added_layers', CHOICE, 'Added layers', '1: the pooled features are the embedding. 2: an embedding layer of '
+        'Embedding size units before the output layer, as in the DenseNet learner (default 1).', 1, (1, 2), P_MAIN),
+    Opt('--embed_size', OPT_INT, 'Embedding size', 'Units in the embedding layer with 2 added layers (blank: 1000).', None,
+        (), P_MAIN),
+    Opt('--save_embeddings', BOOL, 'Save embeddings', "Write each split's embeddings to embeddings_<split>.parquet.", False,
+        (), P_MAIN),
     Opt('--num_workers', INT, 'DataLoader workers', 'Default 0.', 0, (), P_MAIN),
     Opt('--fixed-seed', BOOL, 'Use a reproducible seed (42)', '', False, (), P_MAIN),
 )
