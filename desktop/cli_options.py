@@ -575,6 +575,8 @@ EXTRACT_OPTIONS = (
     Opt('--video_backend', CHOICE, 'Decoder', 'Default auto.', 'auto', ('auto', 'torchcodec', 'pyav', 'opencv'), F_MAIN),
     Opt('--accept_weights_licence', MULTI, 'I accept the licence of these weights', 'Opt-in weights such as VideoMAE.', (),
         HUB_LICENCES, F_MAIN),
+    Opt('--precision', CHOICE, 'Precision', 'fp32 (default) or bf16: 2.5-3x faster for ViT backbones on a recent GPU, '
+        'slightly different features.', 'fp32', ('fp32', 'bf16'), F_MAIN),
 )
 P_MAIN = 'Train a probe'
 PROBE_OPTIONS = (
