@@ -20,6 +20,37 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-05 — UCF101 accuracy push: frozen V-JEPA 2 + SigLIP probes, 92.3 % test (branch `video/embed-layers`)
+- **Asked by the user:** best UCF101 accuracy with new image and video models. The user chose V-JEPA 2 ViT-L as the only new download (SigLIP so400m was already on disk).
+- **Built (ba7feca):** `extract_features.py --precision {fp32,bf16}` runs the frozen backbone under bf16 autocast. It is recorded in the stream config, so fp32 and bf16 features never mix in one folder. It is exposed in the GUI options. 6 new tests in `tests/test_extract_precision.py`; with the related GUI and snippet suites, 347 passed. Speed-up per batch: V-JEPA 2 2.6×, SigLIP 3×.
+- **Features (all 13,320 videos, 0 failures):**
+  - `cache/ucf101-split1-vjepa2_vitl-bf16`: 16 frames, stride 32, token grid T=8; 3.1 h.
+  - `cache/ucf101-split1-siglip-bf16`: 8 frames, stride 64; 3.5 h.
+  - `downloaded_models` in the worktree is a junction to `D:\DeepTuneBenchmarks\models\downloaded_models`, because C: ran out of space.
+- **Protocol:**
+  - Split: train and val come from the grouper study's seed-0 grouped split (group-disjoint inside the official split-1 train list). Test is the official split-1 test list (3,783 clips).
+  - Heads: `train_feature_head.py`, 20 epochs, fixed seed.
+  - Selection on val only, over 4 single heads plus V-JEPA 2/SigLIP ensembles (mean or geometric mean, weight 0.1 to 0.9).
+  - Script: `D:\DeepTuneBenchmarks\tmp-accuracy\score_accuracy.py`. Results: `results/ucf101-accuracy01/final_report.json`.
+- **Results (test):**
+
+  | Model | Val | Test |
+  |---|---|---|
+  | V-JEPA 2 attentive | 86.1 | 85.2 |
+  | V-JEPA 2 linear | 91.3 | 89.0 |
+  | SigLIP attentive | 91.2 | 87.7 |
+  | SigLIP linear | 93.7 | 88.1 |
+  | **Selected: geometric mean, 0.3 V-JEPA 2 + 0.7 SigLIP (linear heads)** | **96.3** | **92.3** |
+
+  - Selected model, test: group-bootstrap 95 % CI 90.6–93.9; top-5 98.8; macro-F1 92.0; ECE 0.039 (0.031 after a temperature of 1.16 fitted on val); Brier 0.117; NLL 0.32.
+  - Mean confidence is 0.98 when right and 0.74 when wrong; 93 of the 291 errors were made with more than 0.9 confidence.
+  - Up from 83.6 % (frozen r3d_18).
+- **Notes:**
+  - Val overstates test by about 4 points: about 70 candidates were selected on one val split.
+  - Linear heads beat attentive heads; the attentive probes look overfit at 20 epochs.
+  - Weakest classes are CricketShot (47 %, mostly taken for CricketBowling), YoYo, LongJump and BalanceBeam.
+- **Next:** LoRA or full fine-tuning of V-JEPA 2 is the path to 95 % or more. Splits 2 and 3 are needed for the standard 3-split mean.
+
 ### 2026-11-05 — Embedding layer on every video learner; UCF101 `--grouper` study (branch `video/embed-layers`)
 - **Asked by Dr. Jacob:**
   1. DeepTune's embedding extraction on the video learners, with a user-sized layer before the output, as in DenseNet.
