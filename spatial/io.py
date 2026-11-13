@@ -183,3 +183,42 @@ def build_summary(rows: Sequence[dict], prompts: Sequence[str], fps: float) -> d
             entry['first_seen_s'] = min(t['first_seen_s'] for t in tr)
             entry['last_seen_s'] = max(t['last_seen_s'] for t in tr)
     return {'fps': fps, 'total_tracks': len(frames), 'labels': labels}
+
+
+# --------------------------------------------------------------------------- what produced a result
+
+def hf_hub_cache() -> Path:
+    """Where huggingface_hub keeps downloads, by its documented variables (no huggingface_hub import)."""
+    import os
+    if os.environ.get('HF_HUB_CACHE'):
+        return Path(os.environ['HF_HUB_CACHE'])
+    if os.environ.get('HF_HOME'):
+        return Path(os.environ['HF_HOME']) / 'hub'
+    return Path.home() / '.cache' / 'huggingface' / 'hub'
+
+
+def model_snapshot(model: str) -> str | None:
+    """The commit hash of a model's weights: from a local folder made by ``hf download --local-dir`` (its
+    .cache/huggingface/download/config.json.metadata), else the hub cache's refs/main. None when unknown."""
+    folder = Path(str(model))
+    if folder.is_dir():
+        meta = folder / '.cache' / 'huggingface' / 'download' / 'config.json.metadata'
+        try:
+            first = meta.read_text(encoding='utf-8').splitlines()[0].strip()
+        except (OSError, IndexError):
+            return None
+        return first or None
+    ref = hf_hub_cache() / f"models--{str(model).replace('/', '--')}" / 'refs' / 'main'
+    try:
+        return ref.read_text(encoding='utf-8').strip() or None
+    except OSError:
+        return None
+
+
+def library_version(name: str) -> str | None:
+    """An installed package's version without importing it (transformers is heavy)."""
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
