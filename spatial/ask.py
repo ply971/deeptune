@@ -187,7 +187,7 @@ def read_frames(video, indices: Sequence[int], max_side: Optional[int] = None) -
     ``max_side`` are shrunk (aspect kept) as they are read. Raises ValueError when the video ends before a wanted
     frame (the container's frame count can be wrong)."""
     import cv2
-    from spatial.io import _open, video_info
+    from spatial.io import _open, decoded_time_s, video_info
     wanted = sorted(set(int(i) for i in indices))
     fps = video_info(video).fps
     found: dict[int, tuple[np.ndarray, float]] = {}
@@ -199,10 +199,7 @@ def read_frames(video, indices: Sequence[int], max_side: Optional[int] = None) -
             if not ok:
                 break
             if i in wanted:
-                msec = cap.get(cv2.CAP_PROP_POS_MSEC)
-                usable = msec is not None and math.isfinite(msec) and (msec > 0 or i == 0)
-                t = msec / 1000 if usable else i / fps
-                found[i] = (_shrink(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), max_side), round(float(t), 4))
+                found[i] = (_shrink(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), max_side), decoded_time_s(cap, i, fps))
             i += 1
     finally:
         cap.release()

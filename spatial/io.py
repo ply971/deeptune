@@ -98,6 +98,33 @@ def iter_frames(path, every_n: int = 1, max_frames: int | None = None
         cap.release()
 
 
+def decoded_time_s(cap, index: int, fps: float) -> float:
+    """The time of the frame ``cap`` just decoded, from the decoder (``CAP_PROP_POS_MSEC``, right on variable-frame-
+    rate video), else ``index / fps`` when the decoder gives no usable time."""
+    import cv2
+    msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+    usable = msec is not None and math.isfinite(msec) and (msec > 0 or index == 0)
+    return round(float(msec / 1000 if usable else index / fps), 4)
+
+
+def iter_frames_timed(path, fps: float | None = None) -> Iterator[tuple[int, np.ndarray, float]]:
+    """Yield ``(frame_index, rgb_uint8 [H, W, 3], time_s)`` for every decoded frame, with the decoder's own time
+    (:func:`decoded_time_s`)."""
+    import cv2
+    fps = fps or video_info(path).fps
+    cap = _open(path)
+    try:
+        i = 0
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            yield i, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), decoded_time_s(cap, i, fps)
+            i += 1
+    finally:
+        cap.release()
+
+
 def list_videos(directory) -> list[Path]:
     d = Path(directory)
     if not d.is_dir():

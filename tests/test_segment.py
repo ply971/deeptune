@@ -369,3 +369,33 @@ def test_the_smoke_script_prompt_box_is_the_red_square_it_draws(tmp_path):
     red = (frame[:, :, 2] > 150) & (frame[:, :, 1] < 100)
     assert smoke.box_iou(red, box) > 0.9
     assert smoke.box_iou(np.zeros_like(red), box) == 0.0
+
+
+# --------------------------------------------------------------------------- V-068 review fixes
+
+def test_words_that_find_nothing_record_that_sam_did_not_run(clip, tmp_path):
+    result = segment.main(['--video', str(clip), '--out', str(tmp_path / 'o'), '--prompt', 'unicorn', '--detector',
+                           'owlv2'], detector=FakeDetector({}))
+    saved = json.loads((result['out_dir'] / 'summary.json').read_text(encoding='utf-8'))
+    assert saved['segmenter'] == {'name': 'not run', 'reason': 'no objects found to segment'}
+    assert saved['model'] == 'not run (no objects found)' and saved['model_requested'] == sseg.DEFAULT_SAM_MODEL
+    assert saved['model_licence'] is None and saved['peak_gpu_gb'] is None
+
+
+def test_frame_times_come_from_the_decoder(clip, tmp_path, monkeypatch):
+    """Times are the decoder's (CAP_PROP_POS_MSEC), so a variable-frame-rate video keeps its real times."""
+    from spatial import io as sio
+    frames = list(sio.iter_frames_timed(clip))
+    assert [i for i, _, _ in frames] == list(range(8))
+    assert [t for _, _, t in frames] == pytest.approx([i / 10 for i in range(8)], abs=0.011)
+    real = sio.iter_frames_timed
+
+    def late(video, fps=None):  # as a phone video whose frames come later than index / fps
+        for i, frame, t in real(video, fps):
+            yield i, frame, round(t + 1.0, 4)
+    monkeypatch.setattr(sio, 'iter_frames_timed', late)
+    result = segment.main(['--video', str(clip), '--out', str(tmp_path / 'o'), '--box', '0', '0', '20', '20'],
+                          segmenter=sseg.FakeSegmenter())
+    rows = list(csv.DictReader((result['out_dir'] / 'mask_stats.csv').open(encoding='utf-8')))
+    assert float(rows[0]['time_s']) == pytest.approx(1.0) and float(rows[-1]['time_s']) == pytest.approx(1.7)
+    assert result['summary']['objects'][0]['first_present_s'] == pytest.approx(1.0)

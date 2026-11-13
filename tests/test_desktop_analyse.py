@@ -1959,3 +1959,38 @@ def test_frozen_ask_worker_entry_runs_the_ask_cli_without_the_gui():
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert '--question' in result.stdout and 'not a measured result' in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# V-068 review fixes
+# ---------------------------------------------------------------------------
+
+def test_the_prompt_frame_is_not_taken_from_an_overlay(ui, tmp_path, clip):
+    """Overlay frame k is video frame prompt_frame + k * step, so points and the prompt frame are refused there."""
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_segment_frame_input', 6)
+    analyse_page._showing_overlay = True
+    dispatch(ui, 'analyse_segment_use_frame_button')
+    assert ui.dpg.get_value('analyse_segment_frame_input') == 6
+    assert 'Show my video' in ui.dpg.get_value('analyse_segment_message')
+    assert analyse_page._overlay_is_shown()
+    analyse_page._showing_overlay = False
+    analyse_page._message(analyse_page.SEGMENT, '', analyse_page._colors().muted)
+    dispatch(ui, 'analyse_segment_use_frame_button')
+    assert ui.dpg.get_value('analyse_segment_frame_input') == analyse_page._player.state.frame_index
+    assert 'Show my video' not in ui.dpg.get_value('analyse_segment_message')
+
+
+def test_segment_says_sam_did_not_run_when_the_words_found_nothing(ui, tmp_path, clip):
+    import segment
+    from spatial.detect import FakeDetector
+    out = tmp_path / 'seg-out'
+    segment.main(['--video', str(clip), '--out', str(out), '--prompt', 'unicorn', '--detector', 'owlv2'],
+                 detector=FakeDetector({}))
+    results = analyse.read_segment_results(out, clip)
+    assert results.error == '' and results.sam_ran is False and results.model == 'not run (no objects found)'
+    ui.on_nav_selected(user_data='analyse')
+    analyse_page._render_segmentation(results)
+    text = text_under(ui, 'analyse_segment_results')
+    assert 'SAM 2.1 was not run: no objects were found to segment' in text
+    assert 'Produced by SAM 2.1' not in text and 'found nothing for unicorn' in text

@@ -235,6 +235,10 @@ def main(argv=None, segmenter=None, detector=None) -> dict:
     summary['model'] = args.model
     summary['model_licence'] = SAM_LICENCES.get(args.model, 'see the model card')
     summary['detector'] = description
+    if not prompts:  # SAM 2 was never loaded: say so instead of naming it as the producer
+        summary['model'] = 'not run (no objects found)'
+        summary['model_requested'] = args.model
+        summary['model_licence'] = None
     if args.prompt and not prompts:
         summary['no_objects_message'] = (f'The detector found nothing for {", ".join(args.prompt)} on frame '
                                          f'{args.prompt_frame} at box threshold {args.box_threshold}. Try a lower '

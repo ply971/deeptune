@@ -508,6 +508,9 @@ def build_segment_summary(rows: Sequence[dict], prompts: Sequence[ObjectPrompt],
     }
 
 
+SEGMENTER_NOT_RUN = {'name': 'not run', 'reason': 'no objects found to segment'}
+
+
 def segment_video(video, segmenter: Segmenter, prompts: Sequence[ObjectPrompt], out_dir, fmap: FrameMap,
                   max_frames: Optional[int] = None, min_area_px: int = 16, save_video: bool = False,
                   fps: Optional[float] = None, on_frame: Optional[Callable[[int, int], None]] = None) -> SegmentRun:
@@ -526,7 +529,7 @@ def segment_video(video, segmenter: Segmenter, prompts: Sequence[ObjectPrompt], 
     overlay = None
     started = False
     try:
-        for idx, frame, sampled in sio.iter_frames(video, 1):
+        for idx, frame, time_s in sio.iter_frames_timed(video, fps):  # the decoder's own time (VFR video)
             k = fmap.to_session(idx)
             if k is None:
                 continue
@@ -539,7 +542,6 @@ def segment_video(video, segmenter: Segmenter, prompts: Sequence[ObjectPrompt], 
                 started = True
             masks = segmenter.step(frame, k) if prompts else []
             sizes.append(segmenter.state_size())
-            time_s = idx / fps
             rows.extend(mask_area_stats(masks, idx, time_s, labels, min_area_px, h * w))
             writer.add(idx, {m.obj_id: m.mask for m in masks})
             frames.append(idx)
@@ -566,6 +568,8 @@ def segment_video(video, segmenter: Segmenter, prompts: Sequence[ObjectPrompt], 
         summary['overlay_note'] = (f'overlay.mp4 shows only the segmented frames, at {fps / fmap.every_n:.3g} fps.')
     if not prompts:
         summary['no_objects_message'] = 'No object to segment: the prompts gave no box or point.'
+        summary['segmenter'] = dict(SEGMENTER_NOT_RUN)
+        summary['peak_gpu_gb'] = None
     sio.write_json(out_dir / 'summary.json', summary)
     return SegmentRun(summary, rows, sizes)
 

@@ -1044,6 +1044,7 @@ class SegmentResults:
     stats_csv: Optional[Path] = None
     no_objects_message: str = ''
     peak_gpu_gb: Optional[float] = None
+    sam_ran: bool = True  # False when no object was found to segment, so SAM 2 never loaded
     error: str = ''
 
 
@@ -1079,6 +1080,7 @@ def read_segment_results(out: Path, video: Path) -> SegmentResults:
     results.no_objects_message = str(summary.get('no_objects_message') or '')
     results.peak_gpu_gb = _finite(summary.get('peak_gpu_gb'))
     seg = summary.get('segmenter') if isinstance(summary.get('segmenter'), dict) else {}
+    results.sam_ran = seg.get('name') != 'not run'
     model = summary.get('model') or seg.get('model_id') or 'SAM 2.1'
     extras = [str(v) for v in (summary.get('model_licence') or seg.get('licence'), seg.get('device')) if v]
     results.model = f"{model} ({', '.join(extras)})" if extras else str(model)
