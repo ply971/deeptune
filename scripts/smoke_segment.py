@@ -6,7 +6,9 @@ is not part of the unit tests. Needs CUDA: the memory check is about GPU memory.
 Without ``--video`` it renders a synthetic clip (a red square moving across a grey background, 180 frames) and prompts
 SAM 2 with the square's box on frame 0. Checks (V1cd-plan.md, V-067 item 16):
 
-1. the prompt-frame mask overlaps the prompt box with IoU > 0.5;
+1. the prompt-frame mask overlaps the prompt box with IoU > 0.5; on the synthetic clip the mask also overlaps
+   where the square really is at frames 30, 90 and 150 with IoU > 0.5, and the square is present on >= 95% of
+   the frames;
 2. GPU memory stays flat: the peak after frame 150 is within 10% (+32 MB) of the peak after frame 30, because the
    session prunes its per-frame state;
 3. segment_args.json records the transformers version that ran and the model snapshot hash.
@@ -27,6 +29,7 @@ import cv2
 import numpy as np
 
 SQUARE = 60
+FRAMES = 180  # the synthetic clip's length
 
 
 def square_at(frame: int, width: int, frames: int) -> tuple[int, int, int, int]:
@@ -34,7 +37,7 @@ def square_at(frame: int, width: int, frames: int) -> tuple[int, int, int, int]:
     return x, 90, x + SQUARE, 90 + SQUARE
 
 
-def synthetic_clip(path: Path, frames: int = 180, size=(320, 240), fps: float = 15.0) -> tuple[Path, tuple]:
+def synthetic_clip(path: Path, frames: int = FRAMES, size=(320, 240), fps: float = 15.0) -> tuple[Path, tuple]:
     w, h = size
     out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
     for f in range(frames):
@@ -104,6 +107,21 @@ def main(argv=None) -> int:
     print(f'[smoke_segment] prompt-frame mask IoU with the box: {iou:.3f}')
     assert iou > 0.5, f'prompt-frame mask IoU {iou:.3f} <= 0.5'
 
+    summary = json.loads((vdir / 'summary.json').read_text(encoding='utf-8'))
+    if not args.video:
+        # 1b. the mask follows the square: IoU with where it really is, later in the clip, and present nearly always
+        width = masks['width']
+        for f in (30, 90, 150):
+            later = masks['masks'].get((f, 1))
+            assert later is not None, f'no mask for object 1 on frame {f}'
+            iou_f = box_iou(later, square_at(f, width, FRAMES))
+            print(f'[smoke_segment] frame {f}: mask IoU with the square {iou_f:.3f}')
+            assert iou_f > 0.5, f'frame {f}: mask IoU with the square {iou_f:.3f} <= 0.5 (the mask did not follow it)'
+        obj = summary['objects'][0]
+        share = obj['frames_present'] / max(1, obj['frames_segmented'])
+        print(f"[smoke_segment] present on {obj['frames_present']} of {obj['frames_segmented']} frames ({share:.1%})")
+        assert share >= 0.95, f'the square is present on only {share:.1%} of the frames (< 95%)'
+
     # 2. flat GPU memory
     if len(peaks) > 150:
         at30, at150 = peaks[30], peaks[150]
@@ -122,7 +140,10 @@ def main(argv=None) -> int:
     print(f"[smoke_segment] transformers {saved.get('transformers')}, model snapshot {saved.get('model_snapshot')}")
     assert saved.get('transformers') == transformers.__version__, 'segment_args.json has the wrong transformers version'
     assert saved.get('model_snapshot'), 'segment_args.json has no model snapshot hash'
-    summary = json.loads((vdir / 'summary.json').read_text(encoding='utf-8'))
+    loaded = saved.get('model_loaded_commit')
+    print(f"[smoke_segment] snapshot source: {saved.get('model_snapshot_source')}; loaded config commit: {loaded}")
+    if loaded:
+        assert loaded == saved['model_snapshot'], f"loaded commit {loaded} != recorded snapshot {saved['model_snapshot']}"
     print(f"[smoke_segment] {summary.get('frames_segmented')} frames; object 1 present on "
           f"{summary['objects'][0]['frames_present']}; peak {summary.get('peak_gpu_gb')} GB; outputs in {vdir}")
     print('SMOKE SEGMENT PASS')

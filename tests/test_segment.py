@@ -412,3 +412,24 @@ def test_the_snapshot_record_says_what_it_is_and_the_loaded_commit_is_read_from_
     assert sio.model_snapshot_source(str(tmp_path)).startswith('local folder download metadata')
     assert sio.loaded_commit(SimpleNamespace(config=SimpleNamespace(_commit_hash='abc123'))) == 'abc123'
     assert sio.loaded_commit(SimpleNamespace(config=SimpleNamespace())) is None and sio.loaded_commit(None) is None
+
+
+def test_the_smoke_script_knows_where_the_square_is_later(tmp_path):
+    """V-068: the smoke run checks the mask against square_at(f) at frames 30, 90 and 150."""
+    import importlib.util
+    import cv2
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'smoke_segment.py'
+    spec = importlib.util.spec_from_file_location('smoke_segment', path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    clip, _ = smoke.synthetic_clip(tmp_path / 'sq.mp4')
+    capture = cv2.VideoCapture(str(clip))
+    try:
+        for f in range(151):
+            ok, frame = capture.read()
+            assert ok
+            if f in (30, 90, 150):
+                red = (frame[:, :, 2] > 150) & (frame[:, :, 1] < 100)
+                assert smoke.box_iou(red, smoke.square_at(f, 320, smoke.FRAMES)) > 0.9, f
+    finally:
+        capture.release()

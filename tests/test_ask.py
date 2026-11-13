@@ -648,3 +648,19 @@ def test_ask_args_say_what_the_snapshot_is_and_which_model_answered(clip, tmp_pa
     assert saved['answered_by'] == 'Qwen/Qwen3.5-0.8B' and 'answered_by_loaded_commit' in saved
     answerer = sask.QwenAnswerer('stub', 'cpu')
     assert answerer.describe()['loaded_commit'] is None  # nothing loaded
+
+
+def test_the_smoke_script_clip_turns_from_red_to_blue(tmp_path):
+    """V-068: the smoke run's known answer depends on time (red before the switch, blue after)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'smoke_ask.py'
+    spec = importlib.util.spec_from_file_location('smoke_ask', path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    clip = smoke.synthetic_clip(tmp_path / 'rb.mp4', seconds=2.0, switch_s=1.0)
+    (red_frame, blue_frame), _ = sask.read_frames(clip, [2, 15])
+    red = lambda rgb: ((rgb[:, :, 0] > 150) & (rgb[:, :, 1] < 100) & (rgb[:, :, 2] < 100)).mean()  # noqa: E731
+    blue = lambda rgb: ((rgb[:, :, 2] > 150) & (rgb[:, :, 0] < 100) & (rgb[:, :, 1] < 100)).mean()  # noqa: E731
+    assert red(red_frame) > 0.25 and blue(red_frame) == 0
+    assert blue(blue_frame) > 0.25 and red(blue_frame) == 0
+    assert [expect for _, expect in smoke.QUESTIONS] == ['blue', 'red']
