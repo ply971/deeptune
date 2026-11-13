@@ -30,7 +30,7 @@ from desktop import config as gc
 from desktop import dpg_context as ui
 from desktop import option_widgets as ow
 from desktop.log_stream import LineBuffer
-from desktop.runner import RunHandle, start_infer_run, start_track_run
+from desktop.runner import RunHandle, start_infer_run, start_segment_run, start_track_run
 from desktop.video_player import VideoPlayer
 from handlers.video_manifest import VIDEO_EXTENSIONS
 
@@ -39,7 +39,8 @@ PREVIEW = 'analyse_preview_container'
 TEXTURE = 'analyse_preview_texture'
 IMAGE = 'analyse_preview_image'
 VIDEO_DIALOG = 'file_dialog_analyse_video'
-PREDICT, TRACK = 'predict', 'track'
+PREDICT, TRACK, SEGMENT = 'predict', 'track', 'segment'
+ACTIONS = (PREDICT, TRACK, SEGMENT)  # each has analyse_<name>_button / _stop_button / _message
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class _Running:
 
 
 TRACK_PREFIX = 'track'  # widget-tag prefix of "More tracking options" (desktop/cli_options.TRACK_OPTIONS)
+SEGMENT_PREFIX = 'seg'  # widget-tag prefix of "More segmentation options" (desktop/cli_options.SEGMENT_OPTIONS)
 _shell: Optional[Shell] = None
 _choices = analyse.RunChoices()
 _selected_run: Optional[gc.RunResults] = None
@@ -87,12 +89,14 @@ _buffer = LineBuffer()
 _last_out_dir: Optional[Path] = None
 _prediction: Optional[analyse.PredictionView] = None
 _tracking: Optional[analyse.TrackResults] = None
+_segmentation: Optional[analyse.SegmentResults] = None
 
 _player: Optional[VideoPlayer] = None
 _texture_size: Optional[tuple[int, int]] = None
 _original: Optional[Path] = None
 _overlay: Optional[Path] = None
 _showing_overlay = False
+_overlay_kind = 'tracker'  # whose overlay _overlay is: 'tracker' or 'segmentation'
 
 
 def _colors() -> Palette:
@@ -130,6 +134,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     check = analyse.check_video(dpg.get_value(VIDEO_INPUT))
     _clear_prediction()
     _clear_tracking()
+    _clear_segmentation()
     _set_overlay_buttons()
     if not check.ok:
         _original = None
@@ -141,6 +146,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     dpg.set_value('analyse_video_status', check.description)
     dpg.configure_item('analyse_video_status', color=_colors().analysis)
     _play(check.path, overlay=False)
+    _refresh_segment_notice()
 
 
 def _video_for_action(kind: str) -> Optional[Path]:
@@ -164,7 +170,7 @@ def _play(path: Path, overlay: bool) -> None:
     _player = VideoPlayer(path, autoplay=_page_is_open(), loop=True)
     _showing_overlay = overlay
     dpg.configure_item('analyse_player_controls', show=True)
-    dpg.set_value('analyse_showing_text', 'Showing: tracker overlay' if overlay else 'Showing: your video')
+    dpg.set_value('analyse_showing_text', f'Showing: {_overlay_kind} overlay' if overlay else 'Showing: your video')
     _set_overlay_buttons()
 
 
@@ -187,7 +193,8 @@ def _set_overlay_buttons() -> None:
     has_overlay = _overlay is not None
     dpg.configure_item('analyse_show_original_button', show=has_overlay,
                        enabled=_showing_overlay and _original is not None)
-    dpg.configure_item('analyse_show_overlay_button', show=has_overlay, enabled=has_overlay and not _showing_overlay)
+    dpg.configure_item('analyse_show_overlay_button', show=has_overlay, enabled=has_overlay and not _showing_overlay,
+                       label=f'Show {_overlay_kind} overlay')
 
 
 def on_show_original(sender: Any = 0, app_data: Any = None) -> None:
@@ -355,7 +362,7 @@ def _begin(kind: str, handle: RunHandle, out_dir: Path, video: Path, detector: s
 
 def _set_running(running: bool) -> None:
     kind = _active.kind if _active is not None else None
-    for name in (PREDICT, TRACK):
+    for name in ACTIONS:
         dpg.configure_item(f'analyse_{name}_button', enabled=not running)
         dpg.configure_item(f'analyse_{name}_stop_button', enabled=running and name == kind)
     # A result belongs to the video and run it started with, so neither can change under it.
@@ -440,7 +447,7 @@ def on_track_clicked(sender: Any = 0, app_data: Any = None) -> None:
 def on_stop_clicked(sender: Any = 0, app_data: Any = None) -> None:
     if _active is not None and _active.handle.cancel():
         _shell.set_status('Stopping...', _colors().warning)
-        for name in (PREDICT, TRACK):
+        for name in ACTIONS:
             dpg.configure_item(f'analyse_{name}_stop_button', enabled=False)
 
 
@@ -497,7 +504,7 @@ def _finish_prediction(active: _Running) -> None:
 
 
 def _finish_tracking(active: _Running) -> None:
-    global _tracking, _overlay
+    global _tracking, _overlay, _overlay_kind
     if active.folder is not None:  # one sub-folder per video: there is no single overlay to show here
         _message(TRACK, f'Complete: every video of {active.folder} was tracked. Open the output folder for one sub-folder '
                         'per video (tracks.csv, counts and overlay.mp4).', _colors().success)
@@ -516,7 +523,7 @@ def _finish_tracking(active: _Running) -> None:
         _message(TRACK, 'Complete: no tracks found. See below.', _colors().analysis)
         _shell.set_status('Tracking complete: no tracks found', _colors().analysis)
     _render_tracking(results)
-    _overlay = results.overlay
+    _overlay, _overlay_kind = results.overlay, 'tracker'
     if _overlay is not None:
         _play(_overlay, overlay=True)
     else:
@@ -524,6 +531,162 @@ def _finish_tracking(active: _Running) -> None:
 
 
 _FINISHERS: dict[str, Callable[[_Running], None]] = {PREDICT: _finish_prediction, TRACK: _finish_tracking}
+
+
+# ---------------------------------------------------------------------------
+# Segment (V1c)
+# ---------------------------------------------------------------------------
+
+def _segment_video_size() -> Optional[tuple[int, int, int, float]]:
+    return analyse.video_size(_original) if _original is not None else None
+
+
+def _segment_points() -> tuple[list, list[str]]:
+    return analyse.parse_points(dpg.get_value('analyse_segment_points_input'))
+
+
+def add_point_at_display(x: float, y: float, shown_w: float, shown_h: float, frame_index: int) -> bool:
+    """A click at (x, y) on the preview image (shown at shown_w x shown_h) adds a point in video pixels. The point
+    belongs to the frame shown, so the prompt frame moves there (snapped to the frames step); points of another
+    frame are dropped. Returns False when the click was outside the image or no video is loaded."""
+    size = _segment_video_size()
+    if size is None or not size[0] or not size[1]:
+        return False
+    spot = analyse.display_to_video(x, y, shown_w, shown_h, size[0], size[1])
+    if spot is None:
+        return False
+    step = max(1, int(dpg.get_value('analyse_segment_every_n_input')))
+    frame = analyse.snap_prompt_frame(frame_index, step)
+    points, _ = _segment_points()
+    if frame != int(dpg.get_value('analyse_segment_frame_input')):
+        points = []
+        dpg.set_value('analyse_segment_frame_input', frame)
+    sign = 1 if dpg.get_value('analyse_segment_sign_radio') == SIGN_ITEMS[0] else 0
+    points.append((spot[0], spot[1], sign))
+    dpg.set_value('analyse_segment_points_input', analyse.format_points(points))
+    _refresh_segment_notice()
+    return True
+
+
+SIGN_ITEMS = ('+ on the object', '- not on it')
+
+
+def on_mouse_clicked(sender: Any = 0, app_data: Any = None) -> None:
+    """Pick points: a left click on the preview, while the box is ticked and nothing runs."""
+    if _active is not None or not dpg.does_item_exist(IMAGE) or not dpg.get_value('analyse_segment_pick_checkbox'):
+        return
+    if not dpg.is_item_hovered(IMAGE):
+        return
+    mouse = dpg.get_mouse_pos(local=False)
+    left, top = dpg.get_item_rect_min(IMAGE)
+    width, height = dpg.get_item_rect_size(IMAGE)
+    if _player is not None:
+        _player.pause()
+    frame = _player.state.frame_index if _player is not None else 0
+    add_point_at_display(mouse[0] - left, mouse[1] - top, width, height, frame)
+
+
+def on_use_shown_frame(sender: Any = 0, app_data: Any = None) -> None:
+    if _player is None:
+        return
+    _player.pause()
+    step = max(1, int(dpg.get_value('analyse_segment_every_n_input')))
+    dpg.set_value('analyse_segment_frame_input', analyse.snap_prompt_frame(_player.state.frame_index, step))
+    _refresh_segment_notice()
+
+
+def on_clear_points(sender: Any = 0, app_data: Any = None) -> None:
+    dpg.set_value('analyse_segment_points_input', '')
+
+
+def _segment_max_frames() -> Optional[int]:
+    value = int(dpg.get_value('analyse_segment_max_frames_input'))
+    return value if value > 0 else None
+
+
+def _refresh_segment_notice(sender: Any = 0, app_data: Any = None) -> None:
+    """The download note, and a warning before a long run."""
+    if not dpg.does_item_exist('analyse_segment_button'):
+        return
+    dpg.configure_item('analyse_segment_button', label=analyse.segment_button_label())
+    size = _segment_video_size()
+    warning = ''
+    if size is not None:
+        warning = analyse.segment_length_warning(size[2], int(dpg.get_value('analyse_segment_frame_input')),
+                                                 max(1, int(dpg.get_value('analyse_segment_every_n_input'))),
+                                                 _segment_max_frames())
+    dpg.set_value('analyse_segment_length_warning', warning)
+    dpg.configure_item('analyse_segment_length_warning', show=bool(warning))
+
+
+def on_segment_clicked(sender: Any = 0, app_data: Any = None) -> None:
+    if _active is not None:
+        return
+    _clear_segmentation()
+    if _showing_overlay:
+        on_show_original()
+    _set_overlay_buttons()
+    points, problems = _segment_points()
+    box, box_problem = analyse.parse_box(dpg.get_value('analyse_segment_box_input'))
+    if problems or box_problem:
+        _problem(SEGMENT, (problems + [box_problem])[0] if problems else box_problem)
+        return
+    video = _video_for_action(SEGMENT)
+    if video is None:
+        return
+    base = (_shell.output_folder() or '').strip()
+    if not base:
+        _problem(SEGMENT, 'Choose an output folder on the Run page first. Results are saved there.')
+        return
+    cfg = analyse.SegmentConfig(
+        video=video, out=analyse.new_output_folder(Path(base).expanduser()), points=points, box=box,
+        prompts=analyse.parse_prompts(dpg.get_value('analyse_segment_words_input')),
+        prompt_frame=int(dpg.get_value('analyse_segment_frame_input')),
+        detector=analyse.segment_detector_key(dpg.get_value('analyse_segment_detector_combo')),
+        every_n_frames=int(dpg.get_value('analyse_segment_every_n_input')), max_frames=_segment_max_frames(),
+        save_video=bool(dpg.get_value('analyse_segment_save_video_checkbox')))
+    cfg.options, problems = ow.read(co.SEGMENT_OPTIONS, SEGMENT_PREFIX)
+    if problems:
+        _problem(SEGMENT, problems[0])
+        return
+    issues = analyse.validate_segment_config(cfg)
+    if issues:
+        _problem(SEGMENT, issues[0])
+        return
+    _buffer.clear()
+    dpg.set_value('analyse_log_box', '')
+    try:
+        handle = start_segment_run(cfg)
+    except Exception as exc:
+        _message(SEGMENT, str(exc), _colors().error)
+        _shell.set_status('Could not start segmentation', _colors().error)
+        return
+    _begin(SEGMENT, handle, cfg.out, video)
+
+
+def _finish_segmentation(active: _Running) -> None:
+    global _segmentation, _overlay, _overlay_kind
+    results = analyse.read_segment_results(active.out_dir, active.video)
+    if results.error:
+        _message(SEGMENT, results.error, _colors().error)
+        _shell.set_status('Segmentation failed - check the log', _colors().error)
+        return
+    _segmentation = results
+    if results.objects:
+        _message(SEGMENT, 'Complete.', _colors().success)
+        _shell.set_status('Segmentation complete', _colors().success)
+    else:
+        _message(SEGMENT, 'Complete: nothing to segment. See below.', _colors().analysis)
+        _shell.set_status('Segmentation complete: no object', _colors().analysis)
+    _render_segmentation(results)
+    if results.overlay is not None:
+        _overlay, _overlay_kind = results.overlay, 'segmentation'
+        _play(_overlay, overlay=True)
+    else:
+        _set_overlay_buttons()
+
+
+_FINISHERS[SEGMENT] = _finish_segmentation
 
 
 def _poll_action() -> None:
@@ -561,6 +724,7 @@ def _poll_action() -> None:
     dpg.set_value('analyse_log_box', content)
     _set_running(False)
     _refresh_detector_notice()
+    _refresh_segment_notice()
     if status == 'success':
         _FINISHERS[finished.kind](finished)
     elif status == 'cancelled':
@@ -586,6 +750,7 @@ def on_page_changed(page: str) -> None:
     if page == 'analyse':
         on_refresh_runs()
         _refresh_detector_notice()
+        _refresh_segment_notice()
     elif _player is not None:
         _player.pause()
 
@@ -602,10 +767,11 @@ def shutdown() -> None:
 
 
 def _forget_state() -> None:
-    global _choices, _selected_run, _prediction, _tracking, _last_out_dir
+    global _choices, _selected_run, _prediction, _tracking, _segmentation, _last_out_dir, _overlay_kind
     global _player, _texture_size, _original, _overlay, _showing_overlay
     _choices = analyse.RunChoices()
-    _selected_run = _prediction = _tracking = _last_out_dir = None
+    _selected_run = _prediction = _tracking = _segmentation = _last_out_dir = None
+    _overlay_kind = 'tracker'
     _player = _texture_size = _original = _overlay = None
     _showing_overlay = False
     _buffer.clear()
@@ -626,10 +792,22 @@ def _clear_prediction() -> None:
 def _clear_tracking() -> None:
     global _tracking, _overlay
     _tracking = None
-    _overlay = None
+    if _overlay_kind == 'tracker':
+        _overlay = None
     if dpg.does_item_exist('analyse_track_results'):
         dpg.delete_item('analyse_track_results', children_only=True)
     _message(TRACK, '', _colors().muted)
+
+
+def _clear_segmentation() -> None:
+    global _segmentation, _overlay
+    _segmentation = None
+    if _overlay_kind == 'segmentation':
+        _overlay = None
+    if dpg.does_item_exist('analyse_segment_results'):
+        dpg.delete_item('analyse_segment_results', children_only=True)
+    if dpg.does_item_exist('analyse_segment_message'):
+        _message(SEGMENT, '', _colors().muted)
 
 
 def _render_prediction(view: analyse.PredictionView) -> None:
@@ -678,6 +856,35 @@ def _render_tracking(results: analyse.TrackResults) -> None:
         dpg.add_text(hint, parent=parent, color=_colors().analysis, wrap=0, tag='analyse_better_detector_hint')
 
 
+def _render_segmentation(results: analyse.SegmentResults) -> None:
+    parent = 'analyse_segment_results'
+    dpg.delete_item(parent, children_only=True)
+    if results.no_objects_message:
+        dpg.add_text(results.no_objects_message, parent=parent, color=_colors().analysis, wrap=0)
+    if results.objects:
+        with ui.table(parent=parent, header_row=True, row_background=True, borders_innerH=True, resizable=True,
+                      tag='analyse_segment_table'):
+            for title in ('Object', 'From', 'Frames present', 'First seen', 'Last seen', 'Mean area'):
+                dpg.add_table_column(label=title)
+            for obj in results.objects:
+                with ui.table_row():
+                    for cell in obj.row:
+                        dpg.add_text(cell)
+    dpg.add_text(f'Video: {results.video}', parent=parent, color=_colors().muted, wrap=0)
+    dpg.add_text(analyse.segment_frames_note(results), parent=parent, color=_colors().muted, wrap=0)
+    if results.stats_csv is not None:
+        dpg.add_text(f'Per-frame areas and presence: {results.stats_csv}', parent=parent, color=_colors().muted, wrap=0)
+    if results.overlay is None:
+        dpg.add_text('No overlay video was written for this run.', parent=parent, color=_colors().warning, wrap=0)
+    source = f'Produced by SAM 2.1, not your trained model: {results.model}'
+    if results.detector:
+        source += f'; objects from words found by {results.detector}'
+    dpg.add_text(source, parent=parent, color=_colors().analysis, wrap=0)
+    for caveat in results.caveats:  # the frames-step caveat is a warning, the rest are standing limits
+        dpg.add_text(caveat, parent=parent, wrap=0,
+                     color=_colors().warning if caveat.startswith('A frames step') else _colors().muted)
+
+
 # ---------------------------------------------------------------------------
 # Building the page
 # ---------------------------------------------------------------------------
@@ -687,6 +894,8 @@ def build_dialogs() -> None:
                         tag=VIDEO_DIALOG, width=800, height=480):
         for ext in ('.*', *sorted(VIDEO_EXTENSIONS)):
             dpg.add_file_extension(ext)
+    with dpg.handler_registry(tag='analyse_mouse_handlers'):
+        dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=on_mouse_clicked)
 
 
 def build(shell: Shell) -> None:
@@ -704,6 +913,8 @@ def build(shell: Shell) -> None:
         _build_model_card(shell)
         dpg.add_spacer(height=10)
         _build_track_card(shell)
+        dpg.add_spacer(height=10)
+        _build_segment_card(shell)
         dpg.add_spacer(height=10)
         _build_activity_card(shell)
         dpg.add_spacer(height=10)
@@ -799,6 +1010,49 @@ def _build_track_card(shell: Shell) -> None:
                            callback=on_stop_clicked)
         dpg.add_text('', tag='analyse_track_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_track_results'):
+            pass
+
+
+def _build_segment_card(shell: Shell) -> None:
+    colors = shell.palette
+    with shell.card('SEGMENT'):
+        dpg.add_text(analyse.SEGMENT_NOTE, color=colors.muted, wrap=850)
+        dpg.add_text('Mark the object on one frame: click it in the preview, type a box, or type words.',
+                     color=colors.muted, wrap=850)
+        with ui.group(horizontal=True):
+            dpg.add_checkbox(tag='analyse_segment_pick_checkbox', label='Pick points on the preview', default_value=False)
+            dpg.add_radio_button(SIGN_ITEMS, tag='analyse_segment_sign_radio', default_value=SIGN_ITEMS[0],
+                                 horizontal=True)
+            dpg.add_button(label='Clear points', tag='analyse_segment_clear_points_button', callback=on_clear_points)
+        dpg.add_input_text(tag='analyse_segment_points_input', label='Points', hint='320,180,+; 300,200,-', width=-160)
+        with ui.tooltip(dpg.last_item()):
+            dpg.add_text(analyse.POINTS_HELP, wrap=380)
+        dpg.add_input_text(tag='analyse_segment_box_input', label='Box', hint='x1,y1,x2,y2 in video pixels (optional)',
+                           width=-160)
+        dpg.add_input_text(tag='analyse_segment_words_input', label='Words', hint='dog, ball (optional)', width=-160)
+        with ui.group(horizontal=True):
+            dpg.add_input_int(tag='analyse_segment_frame_input', label='Prompt frame', default_value=0, width=130,
+                              min_value=0, min_clamped=True, callback=_refresh_segment_notice)
+            dpg.add_button(label='Use the frame shown', tag='analyse_segment_use_frame_button', callback=on_use_shown_frame)
+            dpg.add_combo(tag='analyse_segment_detector_combo', items=[label for _, label in analyse.SEGMENT_DETECTORS],
+                          default_value=analyse.SEGMENT_DETECTORS[0][1], width=260, label='Detector for words')
+        with ui.group(horizontal=True):
+            dpg.add_input_int(tag='analyse_segment_every_n_input', label='Frames step', default_value=1, width=130,
+                              min_value=1, min_clamped=True, callback=_refresh_segment_notice)
+            dpg.add_input_int(tag='analyse_segment_max_frames_input', label='Max frames (0 = to the end)',
+                              default_value=0, width=130, min_value=0, min_clamped=True, callback=_refresh_segment_notice)
+            dpg.add_checkbox(tag='analyse_segment_save_video_checkbox', label='Save overlay video', default_value=True)
+        dpg.add_text('', tag='analyse_segment_length_warning', color=colors.warning, wrap=850, show=False)
+        with ui.collapsing_header(label=co.SEG_MORE, tag='analyse_segment_more'):
+            ow.render(co.SEGMENT_OPTIONS, SEGMENT_PREFIX, None, headers=False)
+        with ui.group(horizontal=True):
+            button = dpg.add_button(tag='analyse_segment_button', label=analyse.segment_button_label(), height=44,
+                                    callback=on_segment_clicked)
+            dpg.bind_item_theme(button, shell.themes['run_button'])
+            dpg.add_button(tag='analyse_segment_stop_button', label='Stop', height=44, enabled=False,
+                           callback=on_stop_clicked)
+        dpg.add_text('', tag='analyse_segment_message', color=colors.muted, wrap=850)
+        with ui.group(tag='analyse_segment_results'):
             pass
 
 

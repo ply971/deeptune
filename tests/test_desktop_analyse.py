@@ -83,6 +83,7 @@ def video_run(tmp_path: Path, *, error_model: bool = False, mode: str = 'cls', n
 
 def test_importing_the_app_and_page_does_not_import_torch():
     code = ("import sys, desktop.app, desktop.analyse_page, desktop.analyse, desktop.runner\n"
+            "import segment, spatial.segment\n"  # V1c: the Segment CLI and its module load torch lazily
             "bad = [m for m in ('torch', 'transformers', 'torchvision') if m in sys.modules]\n"
             "assert not bad, bad")
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO, capture_output=True, text=True, timeout=120)
@@ -603,10 +604,17 @@ def test_page_is_reachable_and_states_its_limit(ui):
 
 @pytest.mark.parametrize('action', ['segment', 'ask'])
 def test_reserved_actions_say_coming_later_and_cannot_be_used(ui, action):
+    # Changed with the user's approval (2026-11-13): Segment (V1c) and Ask (V1d) are real actions now. A reserved
+    # placeholder still says "coming later", is disabled and has no callback; a real one is enabled with a callback.
     button = f'analyse_{action}_button'
-    assert 'coming later' in ui.dpg.get_item_label(button)
-    assert ui.dpg.get_item_configuration(button)['enabled'] is False
-    assert ui.dpg.get_item_callback(button) is None
+    if action in {reserved.key for reserved in analyse.RESERVED_ACTIONS}:
+        assert 'coming later' in ui.dpg.get_item_label(button)
+        assert ui.dpg.get_item_configuration(button)['enabled'] is False
+        assert ui.dpg.get_item_callback(button) is None
+    else:
+        assert 'coming later' not in ui.dpg.get_item_label(button)
+        assert ui.dpg.get_item_configuration(button)['enabled'] is True
+        assert ui.dpg.get_item_callback(button) is not None
 
 
 def test_every_app_page_still_switches(ui):
@@ -1394,3 +1402,275 @@ def test_refresh_reads_the_run_record_again(ui, tmp_path, clip):
     dispatch(ui, 'analyse_refresh_button')
     assert 'mc3_18' in ui.dpg.get_value('analyse_run_info')
     assert analyse_page._selected_run.cli_arguments['model_version'] == 'mc3_18'
+
+
+# ---------------------------------------------------------------------------
+# V1c Segment: command line, validation, results and the card
+# ---------------------------------------------------------------------------
+
+def parse_with_real_segment_cli(argv):
+    import segment
+    parser = segment.get_parser()
+    return segment.resolve_args(parser.parse_args(argv), parser)
+
+
+def test_segment_argv_is_accepted_by_segment_cli(tmp_path):
+    cfg = analyse.SegmentConfig(video=Path('clip one.mp4'), out=tmp_path, points=[(10.5, 20, 1), (3, 4, 0)],
+                                box=(1, 2, 30, 40), prompts=['-odd word', 'dog'], prompt_frame=4, detector='owlv2',
+                                every_n_frames=2, max_frames=9, save_video=True,
+                                options={'min_area_px': 5, 'device': 'cpu'})
+    args = parse_with_real_segment_cli(analyse.build_segment_argv(cfg))
+    assert args.video == 'clip one.mp4' and args.out == str(tmp_path)
+    assert args.point == [[10.5, 20.0, 1.0], [3.0, 4.0, 0.0]] and args.box == [1.0, 2.0, 30.0, 40.0]
+    assert args.prompt == ['-odd word', 'dog'] and args.detector == 'owlv2'
+    assert (args.prompt_frame, args.every_n_frames, args.max_frames, args.save_video) == (4, 2, 9, True)
+    assert (args.min_area_px, args.device) == (5, 'cpu')
+
+
+def test_segment_argv_leaves_out_what_was_not_set(tmp_path):
+    argv = analyse.build_segment_argv(analyse.SegmentConfig(video=Path('v.mp4'), out=tmp_path, points=[(1, 1, 1)],
+                                                            save_video=False))
+    assert '--detector' not in argv and '--max_frames' not in argv and '--save_video' not in argv
+    assert '--box' not in argv and not any(a.startswith('--prompt=') for a in argv)
+    with pytest.raises(ValueError, match='something to segment'):
+        analyse.build_segment_argv(analyse.SegmentConfig(video=Path('v.mp4'), out=tmp_path))
+
+
+def test_points_text_round_trips_and_explains_mistakes():
+    points, problems = analyse.parse_points('320,180,+; 300.5, 200, -\n10 20 1;  ;5,6,0')
+    assert problems == [] and points == [(320.0, 180.0, 1), (300.5, 200.0, 0), (10.0, 20.0, 1), (5.0, 6.0, 0)]
+    assert analyse.parse_points(analyse.format_points(points)) == (points, [])
+    for bad in ('320,180', '1,2,x', 'a,b,+', '1,2,+,4', 'nan,2,+'):
+        assert analyse.parse_points(bad)[1], bad
+    assert analyse.parse_points('') == ([], [])
+
+
+def test_box_text():
+    assert analyse.parse_box('') == (None, '')
+    assert analyse.parse_box('1, 2, 30, 40') == ((1.0, 2.0, 30.0, 40.0), '')
+    assert 'x1,y1,x2,y2' in analyse.parse_box('1,2,3')[1]
+    assert 'x1,y1,x2,y2' in analyse.parse_box('a,b,c,d')[1]
+
+
+@pytest.mark.parametrize('click, shown, video, expected', [
+    ((0, 0), (320, 180), (1920, 1080), (0.0, 0.0)),
+    ((160, 90), (320, 180), (1920, 1080), (960.0, 540.0)),
+    ((319.9, 179.9), (320, 180), (1920, 1080), (1919.0, 1079.0)),  # clipped inside the video
+    ((50, 30), (64, 48), (64, 48), (50.0, 30.0)),  # shown at full size
+    ((100, 50), (200, 150), (640, 480), (320.0, 160.0)),
+    ((320, 10), (320, 180), (1920, 1080), None),  # right of the image
+    ((-1, 10), (320, 180), (1920, 1080), None),
+    ((10, 10), (0, 0), (1920, 1080), None),
+])
+def test_display_click_maps_to_video_pixels(click, shown, video, expected):
+    assert analyse.display_to_video(*click, *shown, *video) == expected
+
+
+def test_prompt_frame_snaps_to_a_sampled_frame():
+    assert [analyse.snap_prompt_frame(f, 3) for f in (0, 1, 2, 3, 7, -4)] == [0, 0, 0, 3, 6, 0]
+    assert analyse.snap_prompt_frame(7, 0) == 7  # a bad step counts as 1
+
+
+def test_validate_segment_config_reports_each_problem(tmp_path, clip):
+    good = analyse.SegmentConfig(video=clip, out=tmp_path, points=[(10, 10, 1)])
+    assert analyse.validate_segment_config(good) == []
+    cases = [
+        (dict(points=[]), 'Mark the object first'),
+        (dict(points=[(10, 10, 0)]), 'at least one point ON the object'),
+        (dict(points=[(70, 10, 1)]), 'outside the 64x48 video'),
+        (dict(box=(10, 10, 5, 20)), 'x2 > x1'),
+        (dict(prompt_frame=3, every_n_frames=2), 'multiple of the frames step'),
+        (dict(prompt_frame=40), 'past the end of the video (12 frames)'),
+        (dict(every_n_frames=0), 'frames step must be 1 or more'),
+        (dict(points=[], prompts=['zebra crossing'], detector='dfine'), 'Choose Grounding DINO or OWLv2'),
+        (dict(options={'max_objects': 0}), 'must be at least 1'),
+        (dict(video=tmp_path / 'gone.mp4'), 'Video not found'),
+        (dict(out=None), 'Choose an output folder'),
+    ]
+    for change, expected in cases:
+        cfg = analyse.SegmentConfig(**{**vars(good), **change})
+        issues = analyse.validate_segment_config(cfg)
+        assert any(expected in issue for issue in issues), (change, issues)
+    words_only = analyse.SegmentConfig(video=clip, out=tmp_path, prompts=['dog'])
+    assert analyse.validate_segment_config(words_only) == []
+
+
+def test_long_runs_are_announced_with_advice():
+    assert analyse.segment_length_warning(300, 0, 1, None) == ''
+    warning = analyse.segment_length_warning(9000, 0, 1, None)
+    assert '9000 frames' in warning and 'frames step' in warning and 'Max frames' in warning
+    assert analyse.segment_length_warning(9000, 0, 4, None) and not analyse.segment_length_warning(9000, 0, 1, 500)
+    assert analyse.frames_to_segment(10, 4, 2, None) == 3 and analyse.frames_to_segment(0, 0, 1, None) == 0
+
+
+def run_real_segment_cli(tmp_path, clip, *extra):
+    """segment.py's own main with the scripted segmenter, so the files are the real ones."""
+    import segment
+    from spatial.segment import FakeSegmenter
+    out = tmp_path / 'seg-out'
+    segment.main(['--video', str(clip), '--out', str(out), *extra], segmenter=FakeSegmenter())
+    return out
+
+
+def test_segment_results_are_read_from_what_segment_cli_writes(tmp_path, clip):
+    out = run_real_segment_cli(tmp_path, clip, '--box', '5', '5', '25', '25', '--every_n_frames', '2', '--save_video')
+    results = analyse.read_segment_results(out, clip)
+    assert results.error == '' and len(results.objects) == 1
+    obj = results.objects[0]
+    assert obj.row == ('object #1', 'your points/box', '6 of 6', '0.0 s', '1.0 s', f'{400 / (64 * 48):.1%}')
+    assert results.frames_segmented == 6 and results.every_n_frames == 2 and results.max_count == 1
+    assert 'facebook/sam2.1-hiera-small' in results.model and 'Apache-2.0' in results.model
+    assert results.overlay is not None and analyse.check_video(results.overlay).ok
+    assert results.stats_csv is not None and results.stats_csv.name == 'mask_stats.csv'
+    assert any('frames step above 1' in c for c in results.caveats)
+    note = analyse.segment_frames_note(results)
+    assert 'Segmented 6 frame(s) from frame 0 on, every 2' in note and 'not a count of objects in the scene' in note
+
+
+@pytest.mark.parametrize('content, expected', [
+    (None, 'summary.json is missing'),
+    ('not json', 'could not be read'),
+    ('{"objects": 3}', 'has no objects'),
+    ('{"objects": [{"label": "x"}]}', 'malformed'),
+])
+def test_bad_segment_summary_is_an_error_not_a_crash(tmp_path, clip, content, expected):
+    folder = tmp_path / clip.stem
+    folder.mkdir()
+    if content is not None:
+        (folder / 'summary.json').write_text(content, encoding='utf-8')
+    assert expected in analyse.read_segment_results(tmp_path, clip).error
+
+
+FAKE_SEGMENT = r"""
+import sys
+sys.path.insert(0, %r)
+import segment
+from spatial.segment import FakeSegmenter
+behaviour = %r
+print('fake SAM 2 loading', flush=True)
+if behaviour == 'crash':
+    print('CUDA out of memory: tried to allocate 2 GB', flush=True)
+    sys.exit(3)
+if behaviour == 'hang':
+    import time
+    time.sleep(60)
+segment.main(sys.argv[1:], segmenter=FakeSegmenter())
+"""
+
+
+def fake_segment(monkeypatch, tmp_path, behaviour='ok'):
+    script = tmp_path / 'fake_segment.py'
+    script.write_text(FAKE_SEGMENT % (str(REPO), behaviour), encoding='utf-8')
+    monkeypatch.setattr(runner, 'SEGMENT_SCRIPT', script)
+
+
+def test_start_segment_run_refuses_a_bad_config_before_launching(tmp_path, monkeypatch, clip):
+    monkeypatch.setattr(runner.subprocess, 'Popen', lambda *a, **k: pytest.fail('must not launch'))
+    with pytest.raises(ValueError, match='Mark the object first'):
+        runner.start_segment_run(analyse.SegmentConfig(video=clip, out=tmp_path / 'o'))
+    assert not (tmp_path / 'o').exists()
+
+
+def test_start_segment_run_streams_the_log_and_writes_results(tmp_path, monkeypatch, clip):
+    fake_segment(monkeypatch, tmp_path)
+    out = tmp_path / 'o'
+    done, log = drain(runner.start_segment_run(analyse.SegmentConfig(video=clip, out=out, points=[(10, 10, 1)])))
+    assert done == ('success', ''), log
+    assert 'Loading facebook/sam2.1-hiera-small' in log and 'fake SAM 2 loading' in log and '[segment] wrote' in log
+    assert analyse.read_segment_results(out, clip).objects[0].frames_present == 12
+
+
+def test_segment_card_is_a_real_action_and_the_ask_placeholder_remains(ui):
+    assert 'segment' not in {a.key for a in analyse.RESERVED_ACTIONS}
+    assert ui.dpg.get_item_callback('analyse_segment_button') is not None
+    assert ui.dpg.get_item_configuration('analyse_segment_stop_button')['enabled'] is False
+    ui.on_nav_selected(user_data='analyse')
+    page = text_under(ui, 'page_analyse')
+    assert 'does not find new objects later' in page and 'click it in the preview' in page
+
+
+def test_segment_without_a_target_is_refused_without_launching(ui, tmp_path, clip, monkeypatch):
+    monkeypatch.setattr(runner.subprocess, 'Popen', lambda *a, **k: pytest.fail('must not launch'))
+    open_page(ui, tmp_path, video=clip)
+    dispatch(ui, 'analyse_segment_button')
+    assert analyse_page._active is None
+    assert 'Mark the object first' in ui.dpg.get_value('analyse_segment_message')
+    ui.dpg.set_value('analyse_segment_points_input', '10,10')
+    dispatch(ui, 'analyse_segment_button')
+    assert 'x,y,+' in ui.dpg.get_value('analyse_segment_message')
+
+
+def test_clicks_on_the_preview_become_points_on_the_shown_frame(ui, tmp_path, clip):
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_segment_every_n_input', 2)
+    assert analyse_page.add_point_at_display(16, 12, 32, 24, frame_index=5)  # preview at half size
+    assert ui.dpg.get_value('analyse_segment_frame_input') == 4  # snapped to the frames step
+    assert ui.dpg.get_value('analyse_segment_points_input') == '32,24,+'
+    ui.dpg.set_value('analyse_segment_sign_radio', analyse_page.SIGN_ITEMS[1])
+    assert analyse_page.add_point_at_display(2, 2, 32, 24, frame_index=4)
+    assert ui.dpg.get_value('analyse_segment_points_input') == '32,24,+; 4,4,-'
+    assert not analyse_page.add_point_at_display(40, 2, 32, 24, frame_index=4)  # outside the image
+    assert analyse_page.add_point_at_display(2, 2, 32, 24, frame_index=8)  # another frame: its own points only
+    assert ui.dpg.get_value('analyse_segment_frame_input') == 8
+    assert ui.dpg.get_value('analyse_segment_points_input') == '4,4,-'
+    dispatch(ui, 'analyse_segment_clear_points_button')
+    assert ui.dpg.get_value('analyse_segment_points_input') == ''
+
+
+def test_segment_shows_objects_model_and_caveats_and_plays_its_overlay(ui, tmp_path, clip, monkeypatch):
+    fake_segment(monkeypatch, tmp_path)
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_segment_box_input', '5,5,25,25')
+    ui.dpg.set_value('analyse_segment_every_n_input', 2)
+    dispatch(ui, 'analyse_segment_button')
+    assert analyse_page._active is not None and analyse_page._active.kind == 'segment'
+    assert ui.dpg.get_item_configuration('analyse_track_button')['enabled'] is False
+    wait_for_action(ui)
+    assert ui.dpg.get_value('analyse_segment_message') == 'Complete.'
+    results = text_under(ui, 'analyse_segment_results')
+    assert 'object #1' in results and '6 of 6' in results and 'your points/box' in results
+    assert 'Produced by SAM 2.1, not your trained model: facebook/sam2.1-hiera-small' in results
+    assert 'not a count of objects in the scene' in results and 'drift' in results
+    assert 'frames step above 1' in results and 'mask_stats.csv' in results
+    assert analyse_page._player.path.name == 'overlay.mp4'
+    assert ui.dpg.get_value('analyse_showing_text') == 'Showing: segmentation overlay'
+    assert ui.dpg.get_item_label('analyse_show_overlay_button') == 'Show segmentation overlay'
+    dispatch(ui, 'analyse_load_button')  # a new video drops the result and its overlay
+    assert text_under(ui, 'analyse_segment_results') == '' and analyse_page._overlay is None
+
+
+def test_segment_failure_says_why(ui, tmp_path, clip, monkeypatch):
+    fake_segment(monkeypatch, tmp_path, 'crash')
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_segment_points_input', '10,10,+')
+    dispatch(ui, 'analyse_segment_button')
+    wait_for_action(ui)
+    message = ui.dpg.get_value('analyse_segment_message')
+    assert 'GPU ran out of memory' in message and 'Segmentation exited with code 3' in message
+
+
+def test_segment_stop_cancels(ui, tmp_path, clip, monkeypatch):
+    fake_segment(monkeypatch, tmp_path, 'hang')
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_segment_points_input', '10,10,+')
+    dispatch(ui, 'analyse_segment_button')
+    deadline = time.monotonic() + 30
+    while analyse_page._active.handle._process_state.process is None and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert ui.dpg.get_item_configuration('analyse_segment_stop_button')['enabled'] is True
+    dispatch(ui, 'analyse_segment_stop_button')
+    wait_for_action(ui)
+    assert 'Stopped' in ui.dpg.get_value('analyse_segment_message')
+    assert text_under(ui, 'analyse_segment_results') == ''
+
+
+def test_long_video_warning_appears_before_segmenting(ui, tmp_path, monkeypatch, clip):
+    open_page(ui, tmp_path, video=clip)
+    assert not ui.dpg.get_item_configuration('analyse_segment_length_warning')['show']
+    monkeypatch.setattr(analyse, 'SEGMENT_LONG_FRAMES', 5)
+    analyse_page._refresh_segment_notice()
+    assert ui.dpg.get_item_configuration('analyse_segment_length_warning')['show']
+    assert '12 frames' in ui.dpg.get_value('analyse_segment_length_warning')
+    ui.dpg.set_value('analyse_segment_every_n_input', 3)
+    analyse_page._refresh_segment_notice()
+    assert not ui.dpg.get_item_configuration('analyse_segment_length_warning')['show']

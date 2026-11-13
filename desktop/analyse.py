@@ -61,7 +61,6 @@ class ReservedAction:
 
 
 RESERVED_ACTIONS = (
-    ReservedAction('segment', 'Segment', 'Masks that follow an object through the video.'),
     ReservedAction('ask', 'Ask', 'Free-form questions about the video, with the sampled frames as evidence.'),
 )
 
@@ -795,3 +794,309 @@ def last_log_lines(text: str, count: int = 8) -> str:
     lines = [line.rstrip() for line in (text or '').splitlines() if line.strip()]
     return '\n'.join(lines[-count:])
 
+
+
+# ---------------------------------------------------------------------------
+# Segment (V1c): the segment.py command line and its result
+# ---------------------------------------------------------------------------
+
+SEGMENT_DETECTORS = (
+    ('auto', 'Automatic (D-FINE for everyday objects, else Grounding DINO)'),
+    ('grounding_dino', 'Grounding DINO'),
+    ('owlv2', 'OWLv2'),
+    ('dfine', 'D-FINE (everyday objects)'),
+)
+SAM_DOWNLOAD_GB = 0.18
+SEGMENT_LONG_FRAMES = 1500  # more frames than this to segment: the page suggests a frames step or a frame limit
+SEGMENT_NOTE = ('SAM 2.1 follows the objects you mark on one frame forward to the end of the video. It does not find '
+                'new objects later, an object can drift to a look-alike, and masks can overlap.')
+POINTS_HELP = ('Points in video pixels: x,y,+ on the object, x,y,- not on it, separated by ";". Pick points fills '
+               'this when you click the preview.')
+
+
+def segment_detector_key(label: str) -> str:
+    for key, text in SEGMENT_DETECTORS:
+        if text == label:
+            return key
+    raise ValueError(f'Unknown detector: {label}')
+
+
+def segment_detector_label(key: str) -> str:
+    return dict(SEGMENT_DETECTORS)[key]
+
+
+def parse_points(text: object) -> tuple[list[tuple[float, float, int]], list[str]]:
+    """Points typed as `x,y,+` (on the object) or `x,y,-` (not on it), separated by `;` or new lines. `1`/`0` work
+    for the sign too. Returns (points, problems)."""
+    points, problems = [], []
+    for part in str(text or '').replace('\n', ';').split(';'):
+        part = part.strip()
+        if not part:
+            continue
+        fields = [f.strip() for f in part.replace(' ', ',').split(',') if f.strip()]
+        sign = {'+': 1, '1': 1, '-': 0, '0': 0}.get(fields[2]) if len(fields) == 3 else None
+        try:
+            x, y = float(fields[0]), float(fields[1])
+        except (ValueError, IndexError):
+            x = y = float('nan')
+        if sign is None or not (math.isfinite(x) and math.isfinite(y)):
+            problems.append(f'Point "{part}": write x,y,+ or x,y,- (for example 320,180,+).')
+            continue
+        points.append((x, y, sign))
+    return points, problems
+
+
+def format_points(points) -> str:
+    return '; '.join(f'{x:g},{y:g},{"+" if int(lab) == 1 else "-"}' for x, y, lab in points)
+
+
+def parse_box(text: object) -> tuple[Optional[tuple], str]:
+    """`x1,y1,x2,y2` or blank. Returns (box or None, problem)."""
+    cleaned = str(text or '').strip()
+    if not cleaned:
+        return None, ''
+    fields = [f for f in cleaned.replace(' ', ',').split(',') if f.strip()]
+    try:
+        box = tuple(float(f) for f in fields)
+    except ValueError:
+        box = ()
+    if len(box) != 4 or not all(math.isfinite(v) for v in box):
+        return None, 'Box: write x1,y1,x2,y2 in video pixels, or leave it blank.'
+    return box, ''
+
+
+def display_to_video(x: float, y: float, shown_w: float, shown_h: float, video_w: int, video_h: int
+                     ) -> Optional[tuple[float, float]]:
+    """A click at (x, y) on the preview image shown at shown_w x shown_h -> the same spot in video pixels, or None
+    outside the image. The preview fills its image item exactly (no letterbox), so the mapping is a plain scale."""
+    if shown_w <= 0 or shown_h <= 0 or not (0 <= x < shown_w and 0 <= y < shown_h):
+        return None
+    vx = min(video_w - 1, max(0.0, x * video_w / shown_w))
+    vy = min(video_h - 1, max(0.0, y * video_h / shown_h))
+    return round(vx, 1), round(vy, 1)
+
+
+def snap_prompt_frame(frame_index: int, step: int) -> int:
+    """The sampled frame at or before `frame_index` (segment.py refuses a prompt frame that is not sampled)."""
+    step = max(1, int(step))
+    return max(0, int(frame_index)) // step * step
+
+
+def video_size(path: Path) -> Optional[tuple[int, int, int, float]]:
+    """(width, height, frame count, fps) from the container, or None."""
+    import cv2
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            return None
+        return (int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0),
+                int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0), float(capture.get(cv2.CAP_PROP_FPS) or 0.0))
+    finally:
+        capture.release()
+
+
+@dataclass
+class SegmentConfig:
+    video: Optional[Path] = None
+    out: Optional[Path] = None
+    points: list = field(default_factory=list)  # (x, y, 1|0) in video pixels
+    box: Optional[tuple] = None
+    prompts: list[str] = field(default_factory=list)
+    prompt_frame: int = 0
+    detector: str = 'auto'
+    every_n_frames: int = 1
+    max_frames: Optional[int] = None  # None or 0: to the end
+    save_video: bool = True
+    options: dict = field(default_factory=dict)  # desktop/cli_options.SEGMENT_OPTIONS
+
+
+def build_segment_argv(cfg: SegmentConfig) -> list[str]:
+    """Translate a SegmentConfig into segment.py's arguments."""
+    if cfg.video is None or cfg.out is None or not (cfg.points or cfg.box is not None or cfg.prompts):
+        raise ValueError('A video, an output folder and something to segment (points, a box or words) are required.')
+    argv = ['--video', str(cfg.video), '--out', str(cfg.out), '--prompt_frame', str(int(cfg.prompt_frame)),
+            '--every_n_frames', str(int(cfg.every_n_frames))]
+    for x, y, lab in cfg.points:
+        argv += ['--point', f'{x:g}', f'{y:g}', str(int(lab))]
+    if cfg.box is not None:
+        argv += ['--box', *(f'{v:g}' for v in cfg.box)]
+    argv += [f'--prompt={prompt}' for prompt in cfg.prompts]
+    if cfg.prompts or cfg.detector != 'auto':
+        argv += ['--detector', cfg.detector]
+    if cfg.max_frames:
+        argv += ['--max_frames', str(int(cfg.max_frames))]
+    if cfg.save_video:
+        argv.append('--save_video')
+    extra = co.options_argv(co.SEGMENT_OPTIONS, cfg.options or {})
+    return co.merge_flags(argv, extra) if extra else argv
+
+
+def validate_segment_config(cfg: SegmentConfig) -> list[str]:
+    """The checks that keep a bad setting from loading SAM 2 first."""
+    issues: list[str] = []
+    values, problems = co.coerce_values(co.SEGMENT_OPTIONS, cfg.options or {})
+    issues += problems
+    check = check_video(cfg.video)
+    if not check.ok:
+        issues.append(check.error)
+    if not (cfg.points or cfg.box is not None or cfg.prompts):
+        issues.append('Mark the object first: click on it in the preview (Pick points), type a box, or type words '
+                      'such as: dog')
+    if cfg.points and cfg.box is None and not any(int(lab) == 1 for _, _, lab in cfg.points):
+        issues.append('Add at least one point ON the object (+), or a box.')
+    step = int(cfg.every_n_frames)
+    if step < 1:
+        issues.append('The frames step must be 1 or more.')
+    elif int(cfg.prompt_frame) < 0 or int(cfg.prompt_frame) % step:
+        issues.append(f'The prompt frame must be a multiple of the frames step ({step}); '
+                      f'{snap_prompt_frame(cfg.prompt_frame, step)} is the sampled frame before it.')
+    if cfg.max_frames is not None and int(cfg.max_frames) < 0:
+        issues.append('Max frames must be 0 (to the end) or more.')
+    if cfg.prompts and cfg.detector == 'dfine':
+        try:
+            check_coco_prompts(cfg.prompts)
+        except ValueError as exc:
+            issues.append(str(exc).replace('Use --detector grounding_dino or owlv2', 'Choose Grounding DINO or OWLv2'))
+    if cfg.prompts and cfg.detector == 'grounding_dino':
+        try:
+            check_grounding_dino_prompts(cfg.prompts)
+        except ValueError as exc:
+            issues.append(str(exc))
+    size = video_size(check.path) if check.ok else None
+    if size is not None and size[0] and size[1] and (cfg.points or cfg.box is not None):
+        from spatial.segment import check_points_and_box
+        issues += [p[0].upper() + p[1:] + '.' for p in check_points_and_box(cfg.points, cfg.box, size[0], size[1])]
+    if size is not None and size[2] and int(cfg.prompt_frame) >= size[2]:
+        issues.append(f'The prompt frame {cfg.prompt_frame} is past the end of the video ({size[2]} frames).')
+    if values.get('max_objects', 1) < 1:
+        issues.append(f'{co.by_key(co.SEGMENT_OPTIONS)["max_objects"].label} must be at least 1.')
+    if values.get('min_area_px', 0) < 0:
+        issues.append(f'{co.by_key(co.SEGMENT_OPTIONS)["min_area_px"].label} must be 0 or more.')
+    if cfg.out is None or not str(cfg.out).strip():
+        issues.append('Choose an output folder.')
+    return issues
+
+
+def frames_to_segment(total_frames: int, prompt_frame: int, step: int, max_frames: Optional[int]) -> int:
+    if total_frames <= 0:
+        return 0
+    n = max(0, math.ceil((total_frames - prompt_frame) / max(1, step)))
+    return min(n, max_frames) if max_frames else n
+
+
+def segment_length_warning(total_frames: int, prompt_frame: int, step: int, max_frames: Optional[int]) -> str:
+    """A long run is announced before it starts, with a frames step or a frame limit suggested."""
+    n = frames_to_segment(total_frames, prompt_frame, step, max_frames)
+    if n <= SEGMENT_LONG_FRAMES:
+        return ''
+    return (f'This would segment {n} frames, which takes a long time and holds the GPU. Consider a frames step of '
+            '2-4, or a frame limit (Max frames).')
+
+
+def sam_is_cached(model_id: str = '') -> bool:
+    from spatial.segment import DEFAULT_SAM_MODEL
+    return detector_is_cached(model_id or DEFAULT_SAM_MODEL)
+
+
+def segment_button_label() -> str:
+    return 'Segment' if sam_is_cached() else f'Download about {SAM_DOWNLOAD_GB} GB, then segment'
+
+
+def segment_loading_message(detector: str, uses_words: bool) -> str:
+    from spatial.segment import DEFAULT_SAM_MODEL
+    download = '' if sam_is_cached() else f'This first run downloads SAM 2.1 (about {SAM_DOWNLOAD_GB} GB). '
+    words = (f'First the detector looks for the words on the prompt frame ({segment_detector_label(detector)}). '
+             if uses_words else '')
+    return f'{words}Loading {DEFAULT_SAM_MODEL} and segmenting. {download}segment.py reports progress every 25 frames.\n'
+
+
+@dataclass(frozen=True)
+class SegmentedObject:
+    obj_id: int
+    label: str
+    source: str
+    frames_present: int
+    frames_segmented: int
+    first_present_s: Optional[float]
+    last_present_s: Optional[float]
+    mean_area_frac: float
+
+    @property
+    def row(self) -> tuple[str, ...]:
+        source = 'your points/box' if self.source == 'manual' else 'detector box'
+        return (f'{self.label} #{self.obj_id}', source, f'{self.frames_present} of {self.frames_segmented}',
+                format_seconds(self.first_present_s), format_seconds(self.last_present_s),
+                f'{self.mean_area_frac:.1%}')
+
+
+@dataclass
+class SegmentResults:
+    video_dir: Path
+    video: str = ''
+    objects: list[SegmentedObject] = field(default_factory=list)
+    frames_segmented: int = 0
+    every_n_frames: int = 1
+    prompt_frame: int = 0
+    max_count: int = 0
+    count_meaning: str = ''
+    caveats: list[str] = field(default_factory=list)
+    model: str = ''
+    detector: str = ''
+    overlay: Optional[Path] = None
+    stats_csv: Optional[Path] = None
+    no_objects_message: str = ''
+    peak_gpu_gb: Optional[float] = None
+    error: str = ''
+
+
+def read_segment_results(out: Path, video: Path) -> SegmentResults:
+    """Read what one successful segment.py run wrote. Never raises on bad files."""
+    vdir = Path(out) / Path(video).stem
+    results = SegmentResults(video_dir=vdir, video=Path(video).name)
+    summary, problem = _read_json_object(vdir / 'summary.json')
+    if summary is None:
+        results.error = f'Segmentation finished but its result could not be used: {problem}'
+        return results
+    objects = summary.get('objects')
+    if not isinstance(objects, list):
+        results.error = 'Segmentation finished but its result could not be used: summary.json has no objects.'
+        return results
+    try:
+        for o in objects:
+            results.objects.append(SegmentedObject(
+                int(o['object_id']), str(o.get('label', 'object')), str(o.get('source', '')),
+                int(o['frames_present']), int(o['frames_segmented']),
+                None if o.get('first_present_s') is None else float(o['first_present_s']),
+                None if o.get('last_present_s') is None else float(o['last_present_s']),
+                float(o.get('mean_area_frac') or 0.0)))
+    except (KeyError, TypeError, ValueError) as exc:
+        results.error = f'Segmentation finished but its result could not be used: an object entry is malformed ({exc}).'
+        return results
+    for name in ('frames_segmented', 'every_n_frames', 'prompt_frame', 'max_count'):
+        value = summary.get(name)
+        if isinstance(value, int) and not isinstance(value, bool):
+            setattr(results, name, value)
+    results.count_meaning = str(summary.get('count_meaning') or '')
+    results.caveats = [str(c) for c in summary.get('caveats') or []]
+    results.no_objects_message = str(summary.get('no_objects_message') or '')
+    results.peak_gpu_gb = _finite(summary.get('peak_gpu_gb'))
+    seg = summary.get('segmenter') if isinstance(summary.get('segmenter'), dict) else {}
+    model = summary.get('model') or seg.get('model_id') or 'SAM 2.1'
+    extras = [str(v) for v in (summary.get('model_licence') or seg.get('licence'), seg.get('device')) if v]
+    results.model = f"{model} ({', '.join(extras)})" if extras else str(model)
+    det = summary.get('detector') if isinstance(summary.get('detector'), dict) else None
+    if det:
+        results.detector = str(det.get('model_id') or det.get('name') or '')
+    overlay = vdir / 'overlay.mp4'
+    results.overlay = overlay if overlay.is_file() and overlay.stat().st_size > 0 else None
+    stats = vdir / 'mask_stats.csv'
+    results.stats_csv = stats if stats.is_file() else None
+    return results
+
+
+def segment_frames_note(results: SegmentResults) -> str:
+    step = results.every_n_frames or 1
+    every = f', every {step}' if step > 1 else ''
+    return (f'Segmented {results.frames_segmented} frame(s) from frame {results.prompt_frame} on{every}; at most '
+            f'{results.max_count} of the marked objects were visible at once '
+            f'({results.count_meaning or "prompted objects visible on a frame"}).')
