@@ -62,9 +62,11 @@ Probe: `train_feature_head.py` defaults, the same in both arms. Validation is ab
 official split-1 test list, 3,783 videos. Output: `D:\DeepTuneBenchmarks\results\ucf101-grouper-leakage01\`
 (`result.json`, `runs.csv`).
 
+Brackets are 95 % t intervals over the 5 seeds (seed intervals); the test list is the same 3,783 videos for every seed.
+
 | Arm | Validation clips sharing a train group | Validation accuracy | Test accuracy | Optimism (val − test) |
 |---|---|---|---|---|
-| Grouped (`--grouper`) | 0 % | 79.5 % (95 % CI 74.2–84.8) | 77.9 % (75.5–80.3) | **+1.5 pts** (−2.0 to +5.1) |
+| Grouped (`--grouper`) | 0 % | 79.5 % (74.2–84.8) | 77.9 % (75.5–80.3) | **+1.5 pts** (−2.0 to +5.1) |
 | Random (no grouper) | 100 % | 93.8 % (91.8–95.9) | 79.6 % (76.9–82.3) | **+14.2 pts** (13.2–15.2) |
 
 Paired random-minus-grouped optimism: **+12.7 accuracy points, 95 % t-interval 8.3–17.0**. It is positive on all five
@@ -74,9 +76,12 @@ What this shows:
 - Without the grouper, every validation clip shares a source group (g01–g25 footage) with training, and validation
   overstates test accuracy by about 14 points.
 - With the grouper, the validation estimate's interval covers the test accuracy. The grouped estimate is noisier across
-  seeds (SD 4.3 vs 1.7 points) because it holds out about 180 groups instead of about 950 near-independent clips.
-- The final models score about the same on the test set in both arms. The grouper changes how trustworthy the
-  validation number is, not how good the model is.
+  seeds (SD 4.3 vs 1.7 points). Part of that is that it holds out about 180 groups instead of about 950
+  near-independent clips; part is the probe itself: test predictions agree on only 71–81 % of clips between seeds
+  (V-066).
+- On the test set the random arm's model is slightly better: paired +1.7 points (per seed −1.2, +4.7, 0, +4.0, +0.9),
+  because the grouped split takes about 180 whole groups out of training. The grouper's main effect is on how
+  trustworthy the validation number is, at a small cost in training data.
 
 These probe accuracies (about 78–80 %) are not comparable with the 83.6 % full-pipeline R3D-18 run. The setup here is different: cached features, the default probe head, and about 950
 development rows held out for validation.
