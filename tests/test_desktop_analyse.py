@@ -84,6 +84,7 @@ def video_run(tmp_path: Path, *, error_model: bool = False, mode: str = 'cls', n
 def test_importing_the_app_and_page_does_not_import_torch():
     code = ("import sys, desktop.app, desktop.analyse_page, desktop.analyse, desktop.runner\n"
             "import segment, spatial.segment\n"  # V1c: the Segment CLI and its module load torch lazily
+            "import ask, spatial.ask\n"  # V1d: the Ask CLI and its module load torch/transformers lazily
             "bad = [m for m in ('torch', 'transformers', 'torchvision') if m in sys.modules]\n"
             "assert not bad, bad")
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO, capture_output=True, text=True, timeout=120)
