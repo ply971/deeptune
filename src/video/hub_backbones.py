@@ -259,10 +259,18 @@ class HubVideoModel(nn.Module):
             self.model = inject_adapter_in_model(config, self.model)
         if added_layers not in (None, 1, 2):
             raise ValueError(f'{version} takes added_layers 1 or 2, got {added_layers}.')
-        self.added_layers = added_layers
         embed_size = embedding_layer_size if added_layers == 2 else None
         self.head = build_feature_head(head, width, num_classes, task_type, output_dim=output_dim, embed_size=embed_size,
                                        **(head_options or {}))
+        trainable = sum(p.numel() for p in self.head.parameters())
+        note = (' An MLP probe, not the frozen linear or attentive probe of the papers; --added_layers 1 gives that, and reproduces'
+                ' runs made before the embedding layer existed.' if embed_size is not None else '')
+        print(f'{version} {head} head: {self.head.layout()} ({trainable:,} parameters).{note}')
+
+    @property
+    def added_layers(self) -> int:
+        """The layout actually built or loaded: 2 with the embedding layer, 1 without (old weights load without it)."""
+        return 2 if self.head.fc1 is not None else 1
 
     @property
     def embedding_dim(self) -> int:

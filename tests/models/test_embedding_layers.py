@@ -250,3 +250,52 @@ def test_deeptune_embeddings_have_embed_size_columns(version, flags, tmp_path, m
     embeddings = pd.read_parquet(next(run.glob('embed_output_*/*.parquet')))
     test_split = pd.read_parquet(next(run.glob('data_splits_*/test_split.parquet')))
     assert embeddings.shape == (len(test_split), 7 + 1)  # the 7-unit layer and the label column
+
+
+def test_deeptune_without_layer_flags_builds_and_prints_the_mlp_probe(tmp_path, monkeypatch, capsys):
+    """The user chose two added layers as the default for every video learner, V-JEPA 2 / VideoMAE probes included
+    (2026-11-13). A run without --added_layers must say so: the head layout and its size are printed. deeptune.py
+    records flags the user did not give as null, and infer.py then uses its own defaults, so those must be the same
+    2 and 1000 that built the head."""
+    pytest.importorskip('av')
+    import deeptune
+    import embed.video.embed as embed_mod
+    import evaluators.video.evaluate as eval_mod
+    import trainers.video.train as train_mod
+    from datasets.video_synth import translating_clip
+    for module in (train_mod, eval_mod, embed_mod):
+        monkeypatch.setattr(module, 'transformations', SMALL)
+    rows = [{'videos': str(translating_clip(tmp_path / f'{label}_{i}.mp4', 10, dx, 0, size=48, seed=i)), 'labels': label}
+            for label, dx in (('left', -2), ('right', 2)) for i in range(5)]
+    pd.DataFrame(rows).to_csv(tmp_path / 'clips.csv', index=False)
+    out = tmp_path / 'out'
+    deeptune.main(['--modality', 'video', '--out', str(out), '--model_version', 'vjepa2_tiny', '--video_arch', 'linear_probe',
+                   '--num_epochs', '1', '--batch_size', '2', '--num_frames', str(FRAMES), '--fixed-seed', '--report_boot', '0',
+                   '--df', str(tmp_path / 'clips.csv'), '--raw-data'])
+    printed = capsys.readouterr().out
+    # vjepa2_tiny pools to 24 features; 2 classes: fc1 24*1000 + 1000, output 1000*2 + 2.
+    assert 'linear_probe head: pooled 24 -> fc1 1000 -> ReLU -> output 2 (27,002 parameters).' in printed
+    assert 'MLP probe' in printed and '--added_layers 1' in printed
+    run = next(out.glob('deeptune-*'))
+    recorded = json.loads(next(run.glob('trainval_output_*/cli_arguments.json')).read_text())
+    assert recorded['added_layers'] is None and recorded['embed_size'] is None
+    import infer
+    rebuilt = infer.build_parser().parse_args(['--modality', 'video', '--data', 'x.csv', '--checkpoint', 'w.pth', '--out', 'o'])
+    assert (rebuilt.added_layers, rebuilt.embed_size) == (2, 1000) == (deeptune.defaults['added_layers'],
+                                                                         deeptune.defaults['embed_size'])
+
+
+def test_the_one_layer_probe_prints_its_plain_layout(capsys):
+    model = build_video_model('vjepa2_tiny', 3, 1, 1000, True, 'cls', pooling='linear_probe')
+    assert 'linear_probe head: pooled 24 -> output 3 (75 parameters).' in capsys.readouterr().out
+    assert model.added_layers == 1
+
+
+def test_old_weights_report_the_layout_they_loaded_into(tmp_path, capsys):
+    """After the compatibility load the model says it has one added layer, so nothing reads a stale 2."""
+    torch.manual_seed(0)
+    old = HubVideoModel(3, 'vjepa2_tiny', 'linear_probe')
+    rebuilt = build_video_model('vjepa2_tiny', 3, 2, 1000, True, 'cls', pooling='linear_probe')
+    assert rebuilt.added_layers == 2
+    rebuilt.load_state_dict(old.state_dict())
+    assert rebuilt.added_layers == 1 and rebuilt.head.layout() == 'pooled 24 -> output 3'

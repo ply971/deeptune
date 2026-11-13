@@ -95,7 +95,8 @@ Keep entries short and factual. This is the handoff between sessions.
   2. A thorough UCF101 evaluation as a real test of `--grouper`.
 - **Built (7fdc2f4):**
   - `--added_layers 2 --embed_size N` gives every video learner fc1(N) → ReLU → head, and `extract_embed` returns fc1. That covers 2D pooling, the temporal models, the 3D CNNs, the hub probes and the feature-head probes.
-  - `--added_layers 1`, the default, keeps the old head. Old probe checkpoints load through `_load_from_state_dict`.
+  - `--added_layers 1`, the default of `train_feature_head.py`, keeps the old head. Old probe checkpoints load through `_load_from_state_dict`.
+  - **Correction (2026-11-13, review V-066):** deeptune.py's default is `--added_layers 2`, so V-JEPA 2 / VideoMAE runs without the flag now train an MLP probe. The user kept that default ("two layers everywhere"); the run prints the head layout, and `--added_layers 1` reproduces earlier runs.
   - `train_feature_head.py --save_embeddings` writes `embeddings_<split>.parquet`.
   - `infer.py` now rebuilds `added_layers` and `embed_size`.
   - The options are on the GUI Features & Probes page.

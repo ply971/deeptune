@@ -564,8 +564,12 @@ on any other model and alongside `--freeze-backbone` or `--use-peft`. The head i
 --probe_depth --probe_heads`, the default, which the run prints) or `linear_probe`, the plain mean of the tokens. An explicit
 `--pooling mean` or another frame pooling is refused on these clip models, because it would not mean what it says. With
 `--added_layers 2` (deeptune.py's default) the probe ends in DeepTune's embedding layer, as on DenseNet: its pooled features go
-through `--embed_size` units, then ReLU and the output layer, and the embeddings are that layer's output. `--added_layers 1` keeps
-the probe's pooled features as the embedding. Runs saved before this layer existed load in the one-layer form, with a note.
+through `--embed_size` units, then ReLU and the output layer, and the embeddings are that layer's output. With the defaults this is
+therefore an MLP probe (about 1.1M head parameters on `vjepa2_vitl` with 101 classes), not the frozen linear or attentive probe of
+the V-JEPA 2 / VideoMAE papers. `--added_layers 1` gives that probe, keeps the probe's pooled features as the embedding, and
+reproduces runs made before this layer existed (2026-11-13), such as the R1 gate. The run prints the head's layout and size,
+e.g. `linear_probe head: pooled 1024 -> fc1 1000 -> ReLU -> output 101 (1,126,101 parameters)`. Runs saved before this layer
+existed load in the one-layer form, with a note.
 Saved weights include the frozen encoder.
 The probe defaults to one cross-attention block, while the V-JEPA 2 paper's evaluation uses four.
 

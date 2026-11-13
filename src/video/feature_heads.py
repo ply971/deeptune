@@ -62,6 +62,12 @@ class _AddedLayers(nn.Module):
     def embedding_dim(self) -> int:
         return self.fc1.out_features if self.fc1 is not None else self.pooled_dim
 
+    def layout(self) -> str:
+        """The added layers as the run prints them, e.g. ``pooled 24 -> fc1 1000 -> ReLU -> output 3``."""
+        if self.fc1 is None:
+            return f'pooled {self.pooled_dim} -> output {self.out_dim}'
+        return f'pooled {self.pooled_dim} -> fc1 {self.fc1.out_features} -> ReLU -> output {self.out_dim}'
+
     def _finish(self, pooled: torch.Tensor, extract_embed: bool) -> torch.Tensor:
         if self.fc1 is None:
             return pooled if extract_embed else self.head(pooled)
