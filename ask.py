@@ -29,12 +29,20 @@ from pathlib import Path
 
 from spatial import io as sio
 from spatial.ask import (HUB_MODELS, KIND, LABEL, LARGE, LICENCE, SMALL, QwenAnswerer, ask_with_fallback,
-                         build_prompt, is_how_many, model_size, processor_timestamps, read_frames, resolve_model,
-                         sample_pairs, save_evidence)
+                         build_prompt, frame_max_side, is_how_many, model_size, processor_timestamps, read_frames,
+                         resolve_model, sample_pairs, save_evidence)
 
 NO_FINAL_ANSWER = 'No final answer: the model was cut off at the token limit before it finished.'
 HOW_MANY_HINT = ('For "how many" questions, use Find, track and count: it counts objects with a detector and a '
                  'tracker. This model only estimates from a few frames.')
+
+
+def tokens_per_pair(result) -> float | None:
+    """Vision tokens the model got per frame pair (video_tokens / temporal patches), or None when unknown."""
+    if result is None or not result.video_tokens or not result.video_grid_thw:
+        return None
+    pairs = sum(int(t) for t, _, _ in result.video_grid_thw)
+    return result.video_tokens / pairs if pairs else None
 
 
 def get_parser() -> argparse.ArgumentParser:
@@ -146,7 +154,10 @@ def main(argv=None, answerer_factory=None) -> dict:
     vdir = Path(args.out) / video.stem
     vdir.mkdir(parents=True, exist_ok=True)
 
-    frames, times = read_frames(video, plan.indices)
+    try:
+        frames, times = read_frames(video, plan.indices, max_side=frame_max_side(args.frame_tokens))
+    except ValueError as exc:
+        parser.error(f'{exc}. Try --end_s inside the part of the video that plays.')
     evidence = save_evidence(vdir, frames, plan.indices, times)
     metadata = {'fps': float(info.fps), 'frames_indices': list(plan.indices), 'total_num_frames': int(total)}
     print(f'[ask] {len(plan.indices)} frames ({plan.positions} pairs, {plan.density_text()}) from '
@@ -162,9 +173,13 @@ def main(argv=None, answerer_factory=None) -> dict:
     if drift > 0.25:
         warnings.append(f'The times the model was told (frame index / fps) differ from the decoded frame times by up '
                         f'to {drift:.2f} s; this video may have a variable frame rate.')
+    result = outcome.result
+    effective = tokens_per_pair(result)
+    if effective is not None and effective > 1.1 * args.frame_tokens:
+        warnings.append(f'The processor used about {effective:.0f} vision tokens per frame pair, not the '
+                        f'{args.frame_tokens} asked for: its minimum frame size sets a floor.')
     if is_how_many(args.question):
         warnings.append(HOW_MANY_HINT)
-    result = outcome.result
     final = bool(result and result.ended_on_eos and result.text)
     answer_text = (result.text if final else NO_FINAL_ANSWER) if result else ''
     if result is not None and not result.text and result.ended_on_eos:
@@ -185,6 +200,8 @@ def main(argv=None, answerer_factory=None) -> dict:
         'prompt_timestamps_s': result.prompt_timestamps if result else [],
         'video_grid_thw': result.video_grid_thw if result else None,
         'video_tokens': result.video_tokens if result else None,
+        'tokens_per_pair_requested': args.frame_tokens,
+        'tokens_per_pair_effective': None if effective is None else round(effective, 1),
         'generated_tokens': result.generated_tokens if result else None,
         'decoding': 'greedy (do_sample=False), thinking off (enable_thinking=False)',
         'max_new_tokens': args.max_new_tokens,

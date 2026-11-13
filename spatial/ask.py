@@ -98,6 +98,20 @@ def weights_gb(model: str) -> float:
     return WEIGHT_GB.get(model_size(model) or LARGE, WEIGHT_GB[LARGE])
 
 
+def cpu_ram_needed_gb(model: str) -> float:
+    """System RAM to run ``model`` on the CPU: float32 weights (twice the bf16 files) plus headroom."""
+    return 2 * weights_gb(model) + HEADROOM_GB
+
+
+def available_ram_gb() -> Optional[float]:
+    """Available system RAM in GB, or None when psutil is not installed."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil.virtual_memory().available / 1024 ** 3
+
+
 def is_how_many(question: str) -> bool:
     return bool(HOW_MANY.search(question or ''))
 
@@ -152,9 +166,26 @@ def sample_pairs(total_frames: int, fps: float, num_frames: int = 16, start_s: O
     return SamplePlan(indices, positions, gap, start, end, fps)
 
 
-def read_frames(video, indices: Sequence[int]) -> tuple[np.ndarray, list[float]]:
+def frame_max_side(frame_tokens: int, factor: int = 32) -> int:
+    """Longest side to keep while reading: about twice the side the processor resizes a frame to for
+    ``frame_tokens`` tokens (``sqrt(tokens) * patch * merge``), so 4K frames are not held at full size."""
+    return max(448, int(2 * factor * math.sqrt(max(1, frame_tokens))))
+
+
+def _shrink(rgb: np.ndarray, max_side: Optional[int]) -> np.ndarray:
+    import cv2
+    h, w = rgb.shape[:2]
+    if not max_side or max(h, w) <= max_side:
+        return rgb
+    scale = max_side / max(h, w)
+    return cv2.resize(rgb, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+
+
+def read_frames(video, indices: Sequence[int], max_side: Optional[int] = None) -> tuple[np.ndarray, list[float]]:
     """RGB frames at ``indices`` (repeats allowed), decoded in order from the start, and each frame's own time in
-    seconds from the decoder (``CAP_PROP_POS_MSEC``; ``index / fps`` when the decoder gives none)."""
+    seconds from the decoder (``CAP_PROP_POS_MSEC``; ``index / fps`` when the decoder gives none). Frames larger than
+    ``max_side`` are shrunk (aspect kept) as they are read. Raises ValueError when the video ends before a wanted
+    frame (the container's frame count can be wrong)."""
     import cv2
     from spatial.io import _open, video_info
     wanted = sorted(set(int(i) for i in indices))
@@ -171,13 +202,14 @@ def read_frames(video, indices: Sequence[int]) -> tuple[np.ndarray, list[float]]
                 msec = cap.get(cv2.CAP_PROP_POS_MSEC)
                 usable = msec is not None and math.isfinite(msec) and (msec > 0 or i == 0)
                 t = msec / 1000 if usable else i / fps
-                found[i] = (cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), round(float(t), 4))
+                found[i] = (_shrink(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), max_side), round(float(t), 4))
             i += 1
     finally:
         cap.release()
     missing = [i for i in wanted if i not in found]
     if missing:
-        raise ValueError(f'could not decode frame(s) {missing[:5]} of {Path(video).name}')
+        raise ValueError(f'could not decode frame(s) {missing[:5]} of {Path(video).name}: the video ended after '
+                         f'{i} frame(s), fewer than its header says')
     return np.stack([found[i][0] for i in indices]), [found[i][1] for i in indices]
 
 
@@ -226,6 +258,7 @@ class Answerer:
 
     def __init__(self, model_id: str, device: str = 'cpu'):
         self.model_id, self.device = str(model_id), str(device)
+        self.notes: list[str] = []  # said with the answer (e.g. a check that could not run)
 
     def precheck(self) -> tuple[bool, str]:
         return True, ''
@@ -295,8 +328,17 @@ class QwenAnswerer(Answerer):
 
     def precheck(self):
         """On CUDA: enough free memory for the weights plus headroom, and the process capped to what is free, so the
-        Windows driver does not spill into shared system RAM."""
+        Windows driver does not spill into shared system RAM. On the CPU: enough available system RAM for the weights
+        in float32 plus headroom (psutil; without it the check is skipped and the answer says so)."""
         if not self.device.startswith('cuda'):
+            need = cpu_ram_needed_gb(self.model_id)
+            available = available_ram_gb()
+            if available is None:
+                self.notes.append('The system RAM check was skipped (psutil is not installed).')
+                return True, ''
+            if available < need:
+                return False, (f'{available:.1f} GB of system RAM is available and {self.model_id} needs about '
+                               f'{need:.1f} GB on the CPU')
             return True, ''
         import torch
         device = torch.device(self.device)
@@ -314,7 +356,10 @@ class QwenAnswerer(Answerer):
         from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
         dtype = torch.bfloat16 if self.device.startswith('cuda') else torch.float32
         self.processor = AutoProcessor.from_pretrained(self.model_id)
-        self.model = Qwen3_5ForConditionalGeneration.from_pretrained(self.model_id, dtype=dtype).to(self.device).eval()
+        # device_map loads the weights straight onto the device, instead of staging the whole model in system RAM
+        # first and then copying it (.to(device)), which needs about the model's size in free RAM.
+        self.model = Qwen3_5ForConditionalGeneration.from_pretrained(self.model_id, dtype=dtype,
+                                                                     device_map=self.device).eval()
 
     def answer(self, frames, metadata, prompt, max_new_tokens):
         import torch
@@ -381,17 +426,27 @@ def ask_with_fallback(factory: Callable[[str], Answerer], primary: str, fallback
         ok, why = answerer.precheck()
         if not ok:
             reason = f'{model} was not loaded: {why}'
+            answerer.release()
+            del answerer
             continue
+        oom = ''
         try:
             answerer.load()
             result = answerer.answer(frames, metadata, prompt, max_new_tokens)
         except Exception as exc:  # noqa: BLE001 - only out-of-memory falls back; the rest is a failure
-            answerer.release()
             if not is_oom(exc):
+                answerer.release()
                 raise
-            reason = f'{model} ran out of GPU memory ({str(exc).splitlines()[0][:160]})'
+            oom = f'{model} ran out of GPU memory ({str(exc).splitlines()[0][:160]})'
+        if oom:
+            # Released only here, outside the except block: inside it the traceback still holds the failed call's
+            # frames (and through them the model and its activations), so freeing memory there frees nothing.
+            reason = oom
+            answerer.release()
+            del answerer
             continue
         outcome = AskOutcome(result, model, answerer.describe(), fallback_used=i > 0, fallback_reason=reason if i else '')
+        outcome.warnings.extend(answerer.notes)
         if result.peak_gpu_gb is not None and result.peak_gpu_gb > budget_gb:
             outcome.warnings.append(f'Peak GPU memory was {result.peak_gpu_gb:.2f} GB, above the {budget_gb:g} GB '
                                     'budget; the answer is kept. Use fewer frames or the smaller model if the laptop '

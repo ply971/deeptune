@@ -374,8 +374,8 @@ def test_no_answer_gives_exit_code_1_and_a_recorded_error(clip, tmp_path, monkey
 def test_a_frame_rate_mismatch_is_reported(clip, tmp_path, monkeypatch):
     real = sask.read_frames
 
-    def late(video, indices):
-        frames, times = real(video, indices)
+    def late(video, indices, **kw):  # **kw: read_frames also takes max_side (V-068)
+        frames, times = real(video, indices, **kw)
         return frames, [t + 1.0 for t in times]  # as a variable-frame-rate phone video can decode
     monkeypatch.setattr(ask, 'read_frames', late)
     record, _ = run(clip, tmp_path)
@@ -424,3 +424,218 @@ def test_the_smoke_script_clip_shows_a_red_square(tmp_path):
     for rgb in frames:
         red = (rgb[:, :, 0] > 150) & (rgb[:, :, 1] < 100) & (rgb[:, :, 2] < 100)
         assert red.mean() > 0.25
+
+
+# --------------------------------------------------------------------------- V-068 review fixes
+
+def test_the_failed_model_is_freed_before_release_and_before_the_fallback_starts():
+    """The out-of-memory fallback releases the first model only after leaving the except block: inside it the
+    traceback still holds the failed call's frames, and with them the model."""
+    import weakref
+
+    class Model:
+        pass
+
+    class Failing(sask.FakeAnswerer):
+        def answer(self, frames, metadata, prompt, max_new_tokens):
+            model = Model()  # what generate's frames hold while it runs
+            self.ref = weakref.ref(model)
+            raise RuntimeError('CUDA out of memory. Tried to allocate 2.00 GiB (simulated)')
+
+        def release(self):
+            self.alive_at_release = self.ref() is not None
+            super().release()
+
+    made, seen = {}, {}
+
+    def factory(model):
+        if model == 'big':
+            made['big'] = Failing(model)
+            return made['big']
+        small = sask.FakeAnswerer(model)
+        check = small.precheck
+
+        def precheck():
+            seen['big_alive_at_fallback'] = made['big'].ref() is not None
+            return check()
+        small.precheck = precheck
+        return small
+    outcome = sask.ask_with_fallback(factory, 'big', 'small', FRAMES, META, 'p', 32, 5.5)
+    assert outcome.model == 'small' and outcome.fallback_used
+    assert made['big'].alive_at_release is False
+    assert seen['big_alive_at_fallback'] is False
+
+
+def test_a_failed_precheck_releases_its_answerer_too():
+    factory, made = scripted(big={'precheck_reason': 'not enough'})
+    sask.ask_with_fallback(factory, 'big', 'small', FRAMES, META, 'p', 32, 5.5)
+    assert made[0].released and not made[0].loaded
+
+
+def test_the_cpu_precheck_needs_the_ram_for_float32_weights(monkeypatch):
+    monkeypatch.setattr(sask, 'weights_gb', lambda model: 1.8)
+    monkeypatch.setattr(sask, 'available_ram_gb', lambda: 3.0)
+    ok, why = sask.QwenAnswerer('Qwen/Qwen3.5-0.8B', 'cpu').precheck()
+    assert not ok and '3.0 GB of system RAM is available' in why and 'about 4.6 GB' in why
+    monkeypatch.setattr(sask, 'available_ram_gb', lambda: 8.0)
+    assert sask.QwenAnswerer('Qwen/Qwen3.5-0.8B', 'cpu').precheck() == (True, '')
+
+
+def test_without_psutil_the_ram_check_is_skipped_and_said(monkeypatch):
+    monkeypatch.setattr(sask, 'available_ram_gb', lambda: None)
+
+    def factory(model):
+        answerer = sask.QwenAnswerer(model, 'cpu')
+        answerer.load = lambda: None
+        answerer.answer = lambda *a: sask.AnswerResult('Red.', True, 2)
+        return answerer
+    outcome = sask.ask_with_fallback(factory, 'small', None, FRAMES, META, 'p', 32, 5.5)
+    assert outcome.result.text == 'Red.'
+    assert 'The system RAM check was skipped (psutil is not installed).' in outcome.warnings
+
+
+def test_the_cuda_precheck_compares_free_memory_and_caps_the_process(monkeypatch):
+    import torch
+    calls = {}
+    monkeypatch.setattr(sask, 'weights_gb', lambda model: 4.6)
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda device: (3 * 1024 ** 3, 8 * 1024 ** 3))
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda f, d: calls.setdefault('fraction', f))
+    monkeypatch.setattr(torch.cuda, 'reset_peak_memory_stats', lambda d: calls.setdefault('reset', True))
+    ok, why = sask.QwenAnswerer('Qwen/Qwen3.5-2B', 'cuda').precheck()
+    assert not ok and '3.0 GB of GPU memory is free' in why and 'about 5.6 GB' in why and not calls
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda device: (7 * 1024 ** 3, 8 * 1024 ** 3))
+    assert sask.QwenAnswerer('Qwen/Qwen3.5-2B', 'cuda').precheck() == (True, '')
+    assert calls['fraction'] == pytest.approx(0.95 * 7 / 8) and calls['reset']
+
+
+def test_loading_puts_the_weights_straight_on_the_device(monkeypatch):
+    import transformers
+    seen = {}
+
+    class Loaded:
+        def eval(self):
+            return self
+
+        def to(self, *a, **k):
+            raise AssertionError('the model must not be staged in RAM and then moved')
+
+    monkeypatch.setattr(transformers.AutoProcessor, 'from_pretrained', staticmethod(lambda model_id: 'processor'))
+    monkeypatch.setattr(transformers.Qwen3_5ForConditionalGeneration, 'from_pretrained',
+                        staticmethod(lambda model_id, **kw: seen.update(kw) or Loaded()))
+    answerer = sask.QwenAnswerer('Qwen/Qwen3.5-0.8B', 'cpu')
+    answerer.load()
+    assert seen['device_map'] == 'cpu' and str(seen['dtype']) == 'torch.float32'
+
+
+class StubVideoProcessor:
+    patch_size, merge_size, max_video_tokens = 16, 2, 768
+    size = {'shortest_edge': 4096, 'longest_edge': 25165824}
+
+
+class StubTokenizer:
+    def __init__(self, generated_text):
+        self.generated_text, self.decoded = generated_text, []
+
+    def decode(self, ids, skip_special_tokens=False):
+        ids = ids.tolist() if hasattr(ids, 'tolist') else list(ids)
+        self.decoded.append((ids, skip_special_tokens))
+        if skip_special_tokens:
+            return self.generated_text
+        return '<|im_start|>user\n<0.8 seconds><|vision_start|><|video_pad|><|vision_end|><2.3 seconds>...'
+
+
+class StubProcessor:
+    def __init__(self, generated_text):
+        self.video_processor, self.tokenizer, self.calls = StubVideoProcessor(), StubTokenizer(generated_text), {}
+
+    def apply_chat_template(self, messages, **kw):
+        self.calls['template'] = (messages, kw)
+        return 'CHAT'
+
+    def __call__(self, **kw):
+        import torch
+        self.calls['process'] = kw
+        pairs = len(kw['videos'][0]) // 2
+        return {'input_ids': torch.arange(10)[None], 'attention_mask': torch.ones(1, 10, dtype=torch.long),
+                'pixel_values_videos': torch.zeros(4, 8), 'video_grid_thw': torch.tensor([[pairs, 4, 6]])}
+
+
+class StubModel:
+    def __init__(self, new_tokens, eos=248044):
+        from types import SimpleNamespace
+        self.new_tokens, self.calls = new_tokens, []
+        self.generation_config = SimpleNamespace(eos_token_id=[eos, 248046])
+
+    def generate(self, **kw):
+        import torch
+        self.calls.append(kw)
+        return torch.cat([kw['input_ids'], torch.tensor([self.new_tokens])], dim=1)
+
+
+def stub_answerer(generated_text, new_tokens, frame_tokens=64):
+    answerer = sask.QwenAnswerer('stub', 'cpu', frame_tokens=frame_tokens)
+    answerer.processor, answerer.model = StubProcessor(generated_text), StubModel(new_tokens)
+    return answerer
+
+
+def test_qwen_answerer_routes_frames_and_settings_to_the_processor_and_generate():
+    answerer = stub_answerer('<think>\nhmm\n</think>\n\nA red cup.', [11, 12, 248044])
+    frames = np.zeros((4, 48, 64, 3), np.uint8)
+    meta = {'fps': 10.0, 'frames_indices': [5, 10, 20, 25], 'total_num_frames': 40}
+    result = answerer.answer(frames, meta, 'Question: what?', max_new_tokens=8)
+    messages, kw = answerer.processor.calls['template']
+    assert kw['enable_thinking'] is False and kw['add_generation_prompt'] is True and kw['tokenize'] is False
+    assert messages[0]['content'] == [{'type': 'video'}, {'type': 'text', 'text': 'Question: what?'}]
+    process = answerer.processor.calls['process']
+    assert process['do_sample_frames'] is False and process['cap_pixels_per_frame'] is True
+    assert process['video_metadata'] == [meta] and process['text'] == ['CHAT']
+    assert process['size'] == {'shortest_edge': 4096, 'longest_edge': 64 * 32 * 32 * 4}
+    assert answerer.processor.video_processor.max_video_tokens == 64
+    generate = answerer.model.calls[0]
+    assert generate['do_sample'] is False and generate['max_new_tokens'] == 8
+    assert generate['input_ids'].shape == (1, 10) and 'video_grid_thw' in generate
+    assert answerer.processor.tokenizer.decoded[-1] == ([11, 12, 248044], True)  # only the new tokens
+    assert result.text == 'A red cup.' and result.ended_on_eos and result.generated_tokens == 3
+    assert result.prompt_timestamps == [0.8, 2.3] and result.video_grid_thw == [[2, 4, 6]]
+    assert result.video_tokens == 2 * 4 * 6 // 4 and result.peak_gpu_gb is None
+
+
+def test_qwen_answerer_without_eos_at_the_token_limit_has_no_final_answer():
+    answerer = stub_answerer('The person is', [11, 12, 13, 14])
+    result = answerer.answer(np.zeros((2, 8, 8, 3), np.uint8), {'fps': 10.0, 'frames_indices': [0, 1],
+                                                               'total_num_frames': 2}, 'p', max_new_tokens=4)
+    assert result.ended_on_eos is False and result.text == 'The person is'
+
+
+def test_effective_tokens_per_pair_are_recorded_and_a_floor_is_reported(clip, tmp_path):
+    def factory(model):
+        fake = sask.FakeAnswerer(model)
+        real_answer = fake.answer
+
+        def answer(*a):
+            result = real_answer(*a)
+            result.video_grid_thw, result.video_tokens = [[4, 24, 24]], 4 * 24 * 24 // 4  # 144 tokens per pair
+            return result
+        fake.answer = answer
+        return fake
+    record = ask.main(['--video', str(clip), '--question', 'q', '--out', str(tmp_path / 'o'), '--device', 'cpu',
+                       '--num_frames', '8', '--frame_tokens', '64'], answerer_factory=factory)
+    assert record['tokens_per_pair_requested'] == 64 and record['tokens_per_pair_effective'] == 144.0
+    assert any('about 144 vision tokens per frame pair, not the 64 asked for' in w for w in record['warnings'])
+    record, _ = run(clip, tmp_path / 'again')
+    assert not any('vision tokens per frame pair' in w for w in record['warnings'])
+
+
+def test_frames_are_shrunk_while_reading(clip):
+    frames, _ = sask.read_frames(clip, [0, 3], max_side=32)
+    assert frames.shape == (2, 24, 32, 3)
+    assert sask.frame_max_side(256) == 1024 and sask.frame_max_side(16) == 448
+
+
+def test_a_video_shorter_than_its_header_is_a_clean_error(clip, tmp_path, capsys, monkeypatch):
+    from spatial import io as sio
+    real = sio.video_info
+    monkeypatch.setattr(sio, 'video_info', lambda path, *a, **k: sio.VideoInfo(**{**vars(real(path)), 'num_frames': 600}))
+    with pytest.raises(SystemExit) as exc:
+        run(clip, tmp_path)
+    assert exc.value.code == 2 and 'fewer than its header says' in capsys.readouterr().err
