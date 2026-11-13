@@ -30,7 +30,7 @@ from desktop import config as gc
 from desktop import dpg_context as ui
 from desktop import option_widgets as ow
 from desktop.log_stream import LineBuffer
-from desktop.runner import RunHandle, start_infer_run, start_segment_run, start_track_run
+from desktop.runner import RunHandle, start_ask_run, start_infer_run, start_segment_run, start_track_run
 from desktop.video_player import VideoPlayer
 from handlers.video_manifest import VIDEO_EXTENSIONS
 
@@ -39,8 +39,9 @@ PREVIEW = 'analyse_preview_container'
 TEXTURE = 'analyse_preview_texture'
 IMAGE = 'analyse_preview_image'
 VIDEO_DIALOG = 'file_dialog_analyse_video'
-PREDICT, TRACK, SEGMENT = 'predict', 'track', 'segment'
-ACTIONS = (PREDICT, TRACK, SEGMENT)  # each has analyse_<name>_button / _stop_button / _message
+PREDICT, TRACK, SEGMENT, ASK = 'predict', 'track', 'segment', 'ask'
+ACTIONS = (PREDICT, TRACK, SEGMENT, ASK)  # each has analyse_<name>_button / _stop_button / _message
+SHEET_TEXTURE = 'analyse_ask_sheet_texture'  # the frames the model saw, one contact-sheet image
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class _Running:
 
 TRACK_PREFIX = 'track'  # widget-tag prefix of "More tracking options" (desktop/cli_options.TRACK_OPTIONS)
 SEGMENT_PREFIX = 'seg'  # widget-tag prefix of "More segmentation options" (desktop/cli_options.SEGMENT_OPTIONS)
+ASK_PREFIX = 'ask'  # widget-tag prefix of "More options for Ask" (desktop/cli_options.ASK_OPTIONS)
 _shell: Optional[Shell] = None
 _choices = analyse.RunChoices()
 _selected_run: Optional[gc.RunResults] = None
@@ -90,6 +92,7 @@ _last_out_dir: Optional[Path] = None
 _prediction: Optional[analyse.PredictionView] = None
 _tracking: Optional[analyse.TrackResults] = None
 _segmentation: Optional[analyse.SegmentResults] = None
+_asking: Optional[analyse.AskResults] = None
 
 _player: Optional[VideoPlayer] = None
 _texture_size: Optional[tuple[int, int]] = None
@@ -135,6 +138,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     _clear_prediction()
     _clear_tracking()
     _clear_segmentation()
+    _clear_asking()
     _set_overlay_buttons()
     if not check.ok:
         _original = None
@@ -147,6 +151,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     dpg.configure_item('analyse_video_status', color=_colors().analysis)
     _play(check.path, overlay=False)
     _refresh_segment_notice()
+    _refresh_ask_notice()
 
 
 def _video_for_action(kind: str) -> Optional[Path]:
@@ -689,6 +694,95 @@ def _finish_segmentation(active: _Running) -> None:
 _FINISHERS[SEGMENT] = _finish_segmentation
 
 
+# ---------------------------------------------------------------------------
+# Ask (V1d)
+# ---------------------------------------------------------------------------
+
+def _ask_seconds(tag: str) -> Optional[float]:
+    """The window fields: 0 means from the start / to the end."""
+    value = float(dpg.get_value(tag))
+    return value if value > 0 else None
+
+
+def _ask_config(video: Optional[Path] = None, out: Optional[Path] = None) -> analyse.AskConfig:
+    return analyse.AskConfig(
+        video=video, out=out, question=str(dpg.get_value('analyse_ask_question_input') or ''),
+        num_frames=int(dpg.get_value('analyse_ask_frames_input')),
+        start_s=_ask_seconds('analyse_ask_start_input'), end_s=_ask_seconds('analyse_ask_end_input'),
+        model=analyse.ask_model_key(dpg.get_value('analyse_ask_model_combo')))
+
+
+def _refresh_ask_notice(sender: Any = 0, app_data: Any = None) -> None:
+    """The download note and button, the frames the model will see, and the pointer to Track for counting."""
+    if not dpg.does_item_exist('analyse_ask_button'):
+        return
+    key = analyse.ask_model_key(dpg.get_value('analyse_ask_model_combo'))
+    dpg.configure_item('analyse_ask_button', label=analyse.ask_button_label(key))
+    dpg.set_value('analyse_ask_model_note', analyse.ask_model_note(key))
+    density = analyse.ask_density_note(_ask_config(video=_original)) if _original is not None else ''
+    dpg.set_value('analyse_ask_density_text', density)
+    dpg.configure_item('analyse_ask_density_text', show=bool(density))
+    _refresh_ask_hint()
+
+
+def _refresh_ask_hint(sender: Any = 0, app_data: Any = None) -> None:
+    """While the question is typed: a "how many" question is pointed to Find, track and count."""
+    hint = analyse.ask_question_hint(dpg.get_value('analyse_ask_question_input'))
+    dpg.set_value('analyse_ask_how_many_hint', hint)
+    dpg.configure_item('analyse_ask_how_many_hint', show=bool(hint))
+
+
+def on_ask_clicked(sender: Any = 0, app_data: Any = None) -> None:
+    if _active is not None:
+        return
+    _clear_asking()
+    video = _video_for_action(ASK)
+    if video is None:
+        return
+    base = (_shell.output_folder() or '').strip()
+    if not base:
+        _problem(ASK, 'Choose an output folder on the Run page first. Results are saved there.')
+        return
+    cfg = _ask_config(video, analyse.new_output_folder(Path(base).expanduser()))
+    cfg.options, problems = ow.read(co.ASK_OPTIONS, ASK_PREFIX)
+    if problems:
+        _problem(ASK, problems[0])
+        return
+    issues = analyse.validate_ask_config(cfg)
+    if issues:
+        _problem(ASK, issues[0])
+        return
+    _buffer.clear()
+    dpg.set_value('analyse_log_box', '')
+    try:
+        handle = start_ask_run(cfg)
+    except Exception as exc:
+        _message(ASK, str(exc), _colors().error)
+        _shell.set_status('Could not start Ask', _colors().error)
+        return
+    _begin(ASK, handle, cfg.out, video)
+
+
+def _finish_asking(active: _Running) -> None:
+    global _asking
+    results = analyse.read_ask_results(active.out_dir, active.video)
+    if results.error:
+        _message(ASK, results.error, _colors().error)
+        _shell.set_status('Ask failed - check the log', _colors().error)
+        return
+    _asking = results
+    if results.final_answer:
+        _message(ASK, 'Complete.', _colors().success)
+        _shell.set_status('Ask complete', _colors().success)
+    else:
+        _message(ASK, 'Complete, but the model gave no final answer. See below.', _colors().warning)
+        _shell.set_status('Ask complete: no final answer', _colors().warning)
+    _render_asking(results)
+
+
+_FINISHERS[ASK] = _finish_asking
+
+
 def _poll_action() -> None:
     global _active
     if _active is None:
@@ -725,6 +819,7 @@ def _poll_action() -> None:
     _set_running(False)
     _refresh_detector_notice()
     _refresh_segment_notice()
+    _refresh_ask_notice()
     if status == 'success':
         _FINISHERS[finished.kind](finished)
     elif status == 'cancelled':
@@ -751,6 +846,7 @@ def on_page_changed(page: str) -> None:
         on_refresh_runs()
         _refresh_detector_notice()
         _refresh_segment_notice()
+        _refresh_ask_notice()
     elif _player is not None:
         _player.pause()
 
@@ -767,10 +863,10 @@ def shutdown() -> None:
 
 
 def _forget_state() -> None:
-    global _choices, _selected_run, _prediction, _tracking, _segmentation, _last_out_dir, _overlay_kind
+    global _choices, _selected_run, _prediction, _tracking, _segmentation, _asking, _last_out_dir, _overlay_kind
     global _player, _texture_size, _original, _overlay, _showing_overlay
     _choices = analyse.RunChoices()
-    _selected_run = _prediction = _tracking = _segmentation = _last_out_dir = None
+    _selected_run = _prediction = _tracking = _segmentation = _asking = _last_out_dir = None
     _overlay_kind = 'tracker'
     _player = _texture_size = _original = _overlay = None
     _showing_overlay = False
@@ -808,6 +904,17 @@ def _clear_segmentation() -> None:
         dpg.delete_item('analyse_segment_results', children_only=True)
     if dpg.does_item_exist('analyse_segment_message'):
         _message(SEGMENT, '', _colors().muted)
+
+
+def _clear_asking() -> None:
+    global _asking
+    _asking = None
+    if dpg.does_item_exist('analyse_ask_results'):
+        dpg.delete_item('analyse_ask_results', children_only=True)
+    if dpg.does_item_exist(SHEET_TEXTURE):
+        dpg.delete_item(SHEET_TEXTURE)
+    if dpg.does_item_exist('analyse_ask_message'):
+        _message(ASK, '', _colors().muted)
 
 
 def _render_prediction(view: analyse.PredictionView) -> None:
@@ -885,6 +992,38 @@ def _render_segmentation(results: analyse.SegmentResults) -> None:
                      color=_colors().warning if caveat.startswith('A frames step') else _colors().muted)
 
 
+def _render_asking(results: analyse.AskResults) -> None:
+    parent = 'analyse_ask_results'
+    dpg.delete_item(parent, children_only=True)
+    dpg.add_text(f'Question: {results.question}', parent=parent, color=_colors().muted, wrap=0)
+    dpg.add_text(f'Answer ({results.label}):', parent=parent, color=_colors().analysis, wrap=0)
+    dpg.add_text(results.answer, parent=parent, tag='analyse_ask_answer_text', wrap=0,
+                 color=_colors().primary if results.final_answer else _colors().warning)
+    dpg.add_text(analyse.ask_model_line(results), parent=parent, color=_colors().analysis, wrap=0)
+    for warning in results.warnings:
+        dpg.add_text(warning, parent=parent, color=_colors().warning, wrap=0)
+    dpg.add_text(f'Video: {results.video}', parent=parent, color=_colors().muted, wrap=0)
+    if results.frames:
+        dpg.add_text(analyse.ask_frames_note(results), parent=parent, color=_colors().muted, wrap=0)
+    if results.contact_sheet is not None:
+        try:
+            width, height, _, data = dpg.load_image(str(results.contact_sheet))
+        except Exception:  # noqa: BLE001 - an unreadable image is reported, not a crash
+            width = height = 0
+            data = None
+        if data is not None and width and height:
+            if dpg.does_item_exist(SHEET_TEXTURE):
+                dpg.delete_item(SHEET_TEXTURE)
+            dpg.add_static_texture(width, height, data, tag=SHEET_TEXTURE, parent='preview_textures')
+            scale = min(1.0, 820 / width)
+            dpg.add_image(SHEET_TEXTURE, parent=parent, tag='analyse_ask_sheet_image', width=round(width * scale),
+                          height=round(height * scale))
+        else:
+            dpg.add_text('The frames image could not be shown.', parent=parent, color=_colors().warning, wrap=0)
+    if results.frames:
+        dpg.add_text(f'Frames saved in {results.video_dir / "frames"}', parent=parent, color=_colors().muted, wrap=0)
+
+
 # ---------------------------------------------------------------------------
 # Building the page
 # ---------------------------------------------------------------------------
@@ -916,9 +1055,12 @@ def build(shell: Shell) -> None:
         dpg.add_spacer(height=10)
         _build_segment_card(shell)
         dpg.add_spacer(height=10)
-        _build_activity_card(shell)
+        _build_ask_card(shell)
         dpg.add_spacer(height=10)
-        _build_reserved_card(shell)
+        _build_activity_card(shell)
+        if analyse.RESERVED_ACTIONS:
+            dpg.add_spacer(height=10)
+            _build_reserved_card(shell)
     dpg.bind_item_theme(PREVIEW, shell.themes['media'])
     dpg.bind_item_theme('analyse_play_button', shell.themes['run_button'])
     _set_overlay_buttons()
@@ -1053,6 +1195,42 @@ def _build_segment_card(shell: Shell) -> None:
                            callback=on_stop_clicked)
         dpg.add_text('', tag='analyse_segment_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_segment_results'):
+            pass
+
+
+def _build_ask_card(shell: Shell) -> None:
+    colors = shell.palette
+    first = analyse.ASK_MODELS[0]
+    with shell.card('ASK ABOUT THE VIDEO'):
+        dpg.add_text(analyse.ASK_NOTE, color=colors.muted, wrap=850)
+        dpg.add_input_text(tag='analyse_ask_question_input', label='Question', hint='What is the person cooking?',
+                           width=-160, callback=_refresh_ask_hint)
+        dpg.add_text('', tag='analyse_ask_how_many_hint', color=colors.accent, wrap=850, show=False)
+        with ui.group(horizontal=True):
+            dpg.add_input_int(tag='analyse_ask_frames_input', label='Frames', default_value=16, step=2, width=130,
+                              min_value=2, max_value=analyse.ASK_MAX_FRAMES, min_clamped=True, max_clamped=True,
+                              callback=_refresh_ask_notice)
+            with ui.tooltip(dpg.last_item()):
+                dpg.add_text('How many frames the model sees, in pairs (even numbers). More frames see more of the '
+                             'video and take more memory.', wrap=380)
+            dpg.add_input_double(tag='analyse_ask_start_input', label='From (s)', default_value=0.0, width=130,
+                                 format='%.1f', min_value=0.0, min_clamped=True, callback=_refresh_ask_notice)
+            dpg.add_input_double(tag='analyse_ask_end_input', label='To (s, 0 = the end)', default_value=0.0, width=130,
+                                 format='%.1f', min_value=0.0, min_clamped=True, callback=_refresh_ask_notice)
+        dpg.add_combo(tag='analyse_ask_model_combo', items=[label for _, label in analyse.ASK_MODELS],
+                      default_value=first[1], width=420, label='Model', callback=_refresh_ask_notice)
+        dpg.add_text(analyse.ask_model_note(first[0]), tag='analyse_ask_model_note', color=colors.muted, wrap=850)
+        dpg.add_text('', tag='analyse_ask_density_text', color=colors.muted, wrap=850, show=False)
+        with ui.collapsing_header(label=co.ASK_MORE, tag='analyse_ask_more'):
+            ow.render(co.ASK_OPTIONS, ASK_PREFIX, None, headers=False)
+        with ui.group(horizontal=True):
+            button = dpg.add_button(tag='analyse_ask_button', label=analyse.ask_button_label(first[0]), height=44,
+                                    callback=on_ask_clicked)
+            dpg.bind_item_theme(button, shell.themes['run_button'])
+            dpg.add_button(tag='analyse_ask_stop_button', label='Stop', height=44, enabled=False,
+                           callback=on_stop_clicked)
+        dpg.add_text('', tag='analyse_ask_message', color=colors.muted, wrap=850)
+        with ui.group(tag='analyse_ask_results'):
             pass
 
 

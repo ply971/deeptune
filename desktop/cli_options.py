@@ -706,6 +706,27 @@ SEGMENT_OPTIONS = (
 )
 
 # ---------------------------------------------------------------------------------------------------------------------
+# ask.py (Analyse Video page, Ask card, V1d). The question, frames, window and model are the card's own controls.
+# ---------------------------------------------------------------------------------------------------------------------
+ASK_MORE = 'More options for Ask'
+ASK_OPTIONS = (
+    Opt('--fallback_model', TEXT, 'Fallback model', 'Answers when the first model does not fit in GPU memory. Blank: '
+        'Qwen3.5-0.8B after Qwen3.5-2B; "none" turns the fallback off.', None, (), ASK_MORE, browse='folder'),
+    Opt('--pair_gap_s', FLOAT, 'Seconds within a pair', 'The model reads frames in pairs; the two frames of a pair are '
+        'about this far apart (default 0.5).', 0.5, (), ASK_MORE),
+    Opt('--frame_tokens', INT, 'Detail per frame pair', 'Vision tokens per frame pair: more is sharper, slower and uses '
+        'more memory (default 256, about 512x512 for a square frame).', 256, (), ASK_MORE),
+    Opt('--max_new_tokens', INT, 'Longest answer (tokens)', 'An answer cut off at this length is shown as "no final '
+        'answer" (default 256).', 256, (), ASK_MORE),
+    Opt('--max_gpu_gb', FLOAT, 'GPU memory budget (GB)', 'A peak above this is reported as a warning; the answer is '
+        'kept (default 5.5).', 5.5, (), ASK_MORE),
+    Opt('--allow_large_on_cpu', BOOL, 'Allow Qwen3.5-2B on the CPU', 'Slow, and about 9 GB of RAM.', False, (),
+        ASK_MORE),
+    Opt('--device', CHOICE, 'Device', 'auto (default): CUDA if available.', 'auto', ('auto', 'cpu', 'cuda', 'cuda:0', 'cuda:1'),
+        ASK_MORE),
+)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Device: not a flag of deeptune.py or the other training scripts (they take CUDA when torch sees it). The GUI hides
 # the GPU from a run with CUDA_VISIBLE_DEVICES, the same switch CLAUDE.md documents for the command line.
 # ---------------------------------------------------------------------------------------------------------------------

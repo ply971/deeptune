@@ -60,9 +60,7 @@ class ReservedAction:
         return f'{self.title} (coming later)'
 
 
-RESERVED_ACTIONS = (
-    ReservedAction('ask', 'Ask', 'Free-form questions about the video, with the sampled frames as evidence.'),
-)
+RESERVED_ACTIONS: tuple[ReservedAction, ...] = ()  # Segment (V1c) and Ask (V1d) are real actions now
 
 
 @dataclass(frozen=True)
@@ -1100,3 +1098,259 @@ def segment_frames_note(results: SegmentResults) -> str:
     return (f'Segmented {results.frames_segmented} frame(s) from frame {results.prompt_frame} on{every}; at most '
             f'{results.max_count} of the marked objects were visible at once '
             f'({results.count_meaning or "prompted objects visible on a frame"}).')
+
+
+# ---------------------------------------------------------------------------
+# Ask (V1d): the ask.py command line and its answer
+# ---------------------------------------------------------------------------
+
+ASK_MODELS = (
+    ('auto', 'Automatic (Qwen3.5-2B on a GPU, Qwen3.5-0.8B on the CPU)'),
+    ('Qwen3.5-2B', 'Qwen3.5-2B (better answers)'),
+    ('Qwen3.5-0.8B', 'Qwen3.5-0.8B (smaller and faster)'),
+)
+ASK_NOTE = ('A local vision-language model (Qwen3.5, Apache-2.0) looks at a few frames of the video and answers in '
+            'words. Its answer is model output, not a measured result: it can be wrong or invented, so the frames '
+            'the model saw are shown with it.')
+ASK_HOW_MANY = ('For "how many" questions use Find, track and count: it counts objects with a detector and a tracker. '
+                'This model only estimates from the frames it saw.')
+ASK_MAX_FRAMES = 64
+
+
+def ask_model_key(label: str) -> str:
+    for key, text in ASK_MODELS:
+        if text == label:
+            return key
+    raise ValueError(f'Unknown model: {label}')
+
+
+def ask_model_label(key: str) -> str:
+    return dict(ASK_MODELS)[key]
+
+
+def ask_question_hint(question: object) -> str:
+    from spatial.ask import is_how_many
+    return ASK_HOW_MANY if is_how_many(str(question or '')) else ''
+
+
+@dataclass
+class AskConfig:
+    video: Optional[Path] = None
+    out: Optional[Path] = None
+    question: str = ''
+    num_frames: int = 16
+    start_s: Optional[float] = None  # None: from the start
+    end_s: Optional[float] = None  # None: to the end
+    model: str = 'auto'  # a key of ASK_MODELS
+    options: dict = field(default_factory=dict)  # desktop/cli_options.ASK_OPTIONS
+
+
+def _ask_question(text: object) -> str:
+    return ' '.join(str(text or '').split())
+
+
+def build_ask_argv(cfg: AskConfig) -> list[str]:
+    """Translate an AskConfig into ask.py's arguments. The question is passed as --question=..., so a question that
+    starts with a dash is not taken for a flag."""
+    question = _ask_question(cfg.question)
+    if cfg.video is None or cfg.out is None or not question:
+        raise ValueError('A video, an output folder and a question are required.')
+    argv = ['--video', str(cfg.video), '--out', str(cfg.out), f'--question={question}',
+            '--num_frames', str(int(cfg.num_frames))]
+    if cfg.start_s is not None:
+        argv += ['--start_s', f'{float(cfg.start_s):g}']
+    if cfg.end_s is not None:
+        argv += ['--end_s', f'{float(cfg.end_s):g}']
+    if cfg.model and cfg.model != 'auto':
+        argv += ['--model', cfg.model]
+    extra = co.options_argv(co.ASK_OPTIONS, cfg.options or {})
+    return co.merge_flags(argv, extra) if extra else argv
+
+
+def ask_sampling(cfg: AskConfig):
+    """The frames ask.py would show the model (spatial.ask.SamplePlan), or (None, why not)."""
+    from spatial.ask import sample_pairs
+    check = check_video(cfg.video)
+    size = video_size(check.path) if check.ok else None
+    if size is None or not size[2] or size[3] <= 0:
+        return None, ''
+    try:
+        return sample_pairs(size[2], size[3], int(cfg.num_frames), cfg.start_s, cfg.end_s), ''
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def ask_density_note(cfg: AskConfig) -> str:
+    """Said before the run: how many frames the model will see and how far apart."""
+    plan, problem = ask_sampling(cfg)
+    if plan is None:
+        return problem
+    return (f'The model will see {len(plan.indices)} frames ({plan.positions} pairs, {plan.density_text()}) from '
+            f'{plan.start_frame / plan.fps:.1f} s to {plan.end_frame / plan.fps:.1f} s.')
+
+
+def validate_ask_config(cfg: AskConfig) -> list[str]:
+    """The checks that keep a bad setting from loading the model first."""
+    issues: list[str] = []
+    values, problems = co.coerce_values(co.ASK_OPTIONS, cfg.options or {})
+    issues += problems
+    check = check_video(cfg.video)
+    if not check.ok:
+        issues.append(check.error)
+    if not _ask_question(cfg.question):
+        issues.append('Type a question, such as: What is the person cooking?')
+    n = int(cfg.num_frames)
+    if n < 2 or n % 2 or n > ASK_MAX_FRAMES:
+        issues.append(f'Frames must be an even number from 2 to {ASK_MAX_FRAMES}: the model reads frames in pairs.')
+    for name, value in (('From', cfg.start_s), ('To', cfg.end_s)):
+        if value is not None and value < 0:
+            issues.append(f'{name} (seconds) must be 0 or more.')
+    if cfg.start_s is not None and cfg.end_s is not None and cfg.end_s <= cfg.start_s:
+        issues.append('The window must end after it starts.')
+    elif check.ok and not issues:
+        plan, problem = ask_sampling(cfg)
+        if plan is None and problem:
+            issues.append(problem[0].upper() + problem[1:] + '.')
+    if values.get('pair_gap_s', 0.5) <= 0:
+        issues.append(f'{co.by_key(co.ASK_OPTIONS)["pair_gap_s"].label} must be more than 0.')
+    if values.get('frame_tokens', 256) < 16:
+        issues.append(f'{co.by_key(co.ASK_OPTIONS)["frame_tokens"].label} must be at least 16.')
+    if values.get('max_new_tokens', 256) < 1:
+        issues.append(f'{co.by_key(co.ASK_OPTIONS)["max_new_tokens"].label} must be at least 1.')
+    if values.get('max_gpu_gb', 5.5) <= 0:
+        issues.append(f'{co.by_key(co.ASK_OPTIONS)["max_gpu_gb"].label} must be more than 0.')
+    if (cfg.model == 'Qwen3.5-2B' and values.get('device') == 'cpu' and not values.get('allow_large_on_cpu')):
+        issues.append('Qwen3.5-2B is too slow and large for the CPU: choose Qwen3.5-0.8B, a GPU, or tick '
+                      f'"{co.by_key(co.ASK_OPTIONS)["allow_large_on_cpu"].label}".')
+    if cfg.out is None or not str(cfg.out).strip():
+        issues.append('Choose an output folder.')
+    return issues
+
+
+def ask_model_ready(name: str) -> bool:
+    """A complete local folder (DEEPTUNE_LOCAL_MODELS) or the Hugging Face cache holds the model."""
+    from spatial import ask as sask
+    return sask.local_model_ready(sask.LOCAL_MODELS_DIR / name) or detector_is_cached(sask.HUB_MODELS[name])
+
+
+def _ask_models_for(key: str) -> tuple[str, ...]:
+    from spatial.ask import LARGE, SMALL
+    return (LARGE, SMALL) if key in ('auto', LARGE) else (SMALL,)
+
+
+def ask_download_gb(key: str) -> float:
+    from spatial.ask import WEIGHT_GB
+    return round(sum(WEIGHT_GB[name] for name in _ask_models_for(key) if not ask_model_ready(name)), 1)
+
+
+def ask_button_label(key: str) -> str:
+    gb = ask_download_gb(key)
+    return 'Ask' if not gb else f'Download up to {gb:g} GB, then ask'
+
+
+def ask_model_note(key: str) -> str:
+    """Where each model the choice may use comes from."""
+    from spatial import ask as sask
+    parts = []
+    for name in _ask_models_for(key):
+        folder = sask.LOCAL_MODELS_DIR / name
+        if sask.local_model_ready(folder):
+            parts.append(f'{name}: local folder {folder}')
+        elif detector_is_cached(sask.HUB_MODELS[name]):
+            parts.append(f'{name}: downloaded')
+        else:
+            parts.append(f'{name}: downloads about {sask.WEIGHT_GB[name]} GB on first use')
+    fallback = ' Qwen3.5-0.8B answers if Qwen3.5-2B does not fit in GPU memory.' if len(parts) > 1 else ''
+    return f"{'; '.join(parts)}.{fallback}"
+
+
+def ask_loading_message(key: str) -> str:
+    gb = ask_download_gb(key)
+    download = f'This first run may download up to {gb:g} GB. ' if gb else ''
+    which = 'Qwen3.5' if key == 'auto' else key
+    return f'Reading the frames, then loading {which} and asking. {download}ask.py prints the answer at the end.\n'
+
+
+@dataclass(frozen=True)
+class AskFrame:
+    path: Path
+    frame: int
+    time_s: float
+    pair: int
+
+
+@dataclass
+class AskResults:
+    video_dir: Path
+    video: str = ''
+    question: str = ''
+    answer: str = ''
+    final_answer: bool = False
+    label: str = ''
+    model: str = ''
+    licence: str = ''
+    fallback_used: bool = False
+    fallback_reason: str = ''
+    warnings: list[str] = field(default_factory=list)
+    frames: list[AskFrame] = field(default_factory=list)
+    contact_sheet: Optional[Path] = None
+    density: str = ''
+    window_s: Optional[tuple[float, float]] = None
+    peak_gpu_gb: Optional[float] = None
+    error: str = ''
+
+
+def read_ask_results(out: Path, video: Path) -> AskResults:
+    """Read what one ask.py run wrote. Never raises on bad files."""
+    vdir = Path(out) / Path(video).stem
+    results = AskResults(video_dir=vdir, video=Path(video).name)
+    record, problem = _read_json_object(vdir / 'answer.json')
+    if record is None:
+        results.error = f'Ask finished but its answer could not be used: {problem}'
+        return results
+    if record.get('kind') != 'model_output' or not isinstance(record.get('answer'), str):
+        results.error = 'Ask finished but its answer could not be used: answer.json is not an ask.py answer.'
+        return results
+    if record.get('error'):
+        results.error = f"No answer: {record['error']}"
+        return results
+    try:
+        for entry in record.get('frames') or []:
+            results.frames.append(AskFrame(vdir / str(entry['file']), int(entry['frame']), float(entry['time_s']),
+                                           int(entry.get('pair', 0))))
+    except (KeyError, TypeError, ValueError) as exc:
+        results.error = f'Ask finished but its answer could not be used: a frame entry is malformed ({exc}).'
+        return results
+    results.question = str(record.get('question') or '')
+    results.answer = record['answer']
+    results.final_answer = record.get('final_answer') is True
+    results.label = str(record.get('label') or 'model output, not a measured result')
+    results.model = str(record.get('model') or '')
+    results.licence = str(record.get('licence') or '')
+    results.fallback_used = record.get('fallback_used') is True
+    results.fallback_reason = str(record.get('fallback_reason') or '')
+    results.warnings = [str(w) for w in record.get('warnings') or []]
+    sampling = record.get('sampling') if isinstance(record.get('sampling'), dict) else {}
+    results.density = str(sampling.get('density') or '')
+    window = sampling.get('window_s')
+    if isinstance(window, list) and len(window) == 2 and all(_finite(v) is not None for v in window):
+        results.window_s = (float(window[0]), float(window[1]))
+    results.peak_gpu_gb = _finite(record.get('peak_gpu_gb'))
+    sheet = vdir / str(record.get('contact_sheet') or 'frames/contact_sheet.jpg')
+    results.contact_sheet = sheet if sheet.is_file() and sheet.stat().st_size > 0 else None
+    return results
+
+
+def ask_model_line(results: AskResults) -> str:
+    name = Path(results.model).name if Path(results.model).is_dir() else results.model
+    licence = f', {results.licence}' if results.licence else ''
+    line = f'Produced by {name or "a vision-language model"}{licence}, a vision-language model, not your trained model.'
+    if results.fallback_used:
+        line += f' The first model did not answer: {results.fallback_reason}.'
+    return line
+
+
+def ask_frames_note(results: AskResults) -> str:
+    window = f' from {results.window_s[0]:.1f} s to {results.window_s[1]:.1f} s' if results.window_s else ''
+    density = f' ({results.density})' if results.density else ''
+    return f'The {len(results.frames)} frames the model saw{window}{density}; time under each:'

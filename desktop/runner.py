@@ -32,6 +32,7 @@ DEEPTUNE_SCRIPT = Path(__file__).resolve().parents[1] / "deeptune.py"
 INFER_SCRIPT = Path(__file__).resolve().parents[1] / "infer.py"
 TRACK_SCRIPT = Path(__file__).resolve().parents[1] / "track.py"
 SEGMENT_SCRIPT = Path(__file__).resolve().parents[1] / "segment.py"
+ASK_SCRIPT = Path(__file__).resolve().parents[1] / "ask.py"
 ROOT = Path(__file__).resolve().parents[1]
 
 # The device every run started from the GUI uses (G1; the sidebar's Device choice). deeptune.py and the other scripts
@@ -383,6 +384,28 @@ def start_segment_run(cfg: analyse.SegmentConfig) -> RunHandle:
               args, log_q, done_q, state, '', Path(cfg.out)),
         daemon=True,
         name="deeptune-segment",
+    )
+    handle = RunHandle(thread, log_q, done_q, state, None)
+    thread.start()
+    return handle
+
+
+def start_ask_run(cfg: analyse.AskConfig) -> RunHandle:
+    """Launch ask.py for `cfg` (the Analyse Video page's Ask card) and return progress queues the GUI polls."""
+    issues = analyse.validate_ask_config(cfg)
+    if issues:
+        raise ValueError('\n'.join(issues))
+    Path(cfg.out).mkdir(parents=True, exist_ok=True)
+    log_q: "queue.Queue[str]" = queue.Queue(maxsize=2000)
+    done_q: "queue.Queue[DoneResult]" = queue.Queue()
+    args = analyse.build_ask_argv(cfg)
+    state = _ProcessState()
+    thread = threading.Thread(
+        target=_worker_process,
+        args=(ASK_SCRIPT, "--ask-worker", "Ask", analyse.ask_loading_message(cfg.model),
+              args, log_q, done_q, state, '', Path(cfg.out)),
+        daemon=True,
+        name="deeptune-ask",
     )
     handle = RunHandle(thread, log_q, done_q, state, None)
     thread.start()

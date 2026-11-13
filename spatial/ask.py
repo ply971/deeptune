@@ -135,8 +135,8 @@ def sample_pairs(total_frames: int, fps: float, num_frames: int = 16, start_s: O
     start = 0 if start_s is None else max(0, int(math.floor(start_s * fps)))
     end = total_frames if end_s is None else min(total_frames, int(math.ceil(end_s * fps)))
     if end <= start:
-        raise ValueError(f'the window {start_s}-{end_s} s holds no frame of this video '
-                         f'({total_frames / fps:.1f} s long)')
+        window = f'{start_s or 0:g}-{end_s:g} s' if end_s is not None else f'from {start_s or 0:g} s'
+        raise ValueError(f'the window {window} holds no frame of this video ({total_frames / fps:.1f} s long)')
     span = end - start
     if span == 1:
         return SamplePlan([start, start], 1, 0, start, end, fps)
