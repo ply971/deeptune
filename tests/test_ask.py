@@ -639,3 +639,12 @@ def test_a_video_shorter_than_its_header_is_a_clean_error(clip, tmp_path, capsys
     with pytest.raises(SystemExit) as exc:
         run(clip, tmp_path)
     assert exc.value.code == 2 and 'fewer than its header says' in capsys.readouterr().err
+
+
+def test_ask_args_say_what_the_snapshot_is_and_which_model_answered(clip, tmp_path):
+    record, _ = run(clip, tmp_path)
+    saved = json.loads((record['out_dir'] / 'ask_args.json').read_text(encoding='utf-8'))
+    assert saved['model_snapshot_source'] == 'hub cache refs/main at run time'
+    assert saved['answered_by'] == 'Qwen/Qwen3.5-0.8B' and 'answered_by_loaded_commit' in saved
+    answerer = sask.QwenAnswerer('stub', 'cpu')
+    assert answerer.describe()['loaded_commit'] is None  # nothing loaded

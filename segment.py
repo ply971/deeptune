@@ -154,6 +154,8 @@ def save_segment_args(args: argparse.Namespace, vdir: Path, segmenter=None, dete
               'segmenter_resolved': segmenter.describe() if segmenter is not None else None,
               'model_licence': SAM_LICENCES.get(args.model, 'see the model card'),
               'model_snapshot': sio.model_snapshot(args.model),
+              'model_snapshot_source': sio.model_snapshot_source(args.model),
+              'model_loaded_commit': segmenter.describe().get('loaded_commit') if segmenter is not None else None,
               'detector_resolved': detector_description,
               'detector_licence': LICENCES.get(args.detector_model, 'see the model card') if args.prompt else None,
               'detector_snapshot': sio.model_snapshot(args.detector_model) if args.prompt else None,

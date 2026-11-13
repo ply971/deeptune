@@ -397,8 +397,10 @@ class QwenAnswerer(Answerer):
             torch.cuda.empty_cache()
 
     def describe(self):
+        from spatial.io import loaded_commit
         return {**super().describe(), 'frame_tokens': self.frame_tokens,
-                'dtype': 'bfloat16' if self.device.startswith('cuda') else 'float32'}
+                'dtype': 'bfloat16' if self.device.startswith('cuda') else 'float32',
+                'loaded_commit': loaded_commit(self.model)}
 
 
 @dataclass

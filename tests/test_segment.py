@@ -399,3 +399,16 @@ def test_frame_times_come_from_the_decoder(clip, tmp_path, monkeypatch):
     rows = list(csv.DictReader((result['out_dir'] / 'mask_stats.csv').open(encoding='utf-8')))
     assert float(rows[0]['time_s']) == pytest.approx(1.0) and float(rows[-1]['time_s']) == pytest.approx(1.7)
     assert result['summary']['objects'][0]['first_present_s'] == pytest.approx(1.0)
+
+
+def test_the_snapshot_record_says_what_it_is_and_the_loaded_commit_is_read_from_the_config(clip, tmp_path):
+    from types import SimpleNamespace
+    from spatial import io as sio
+    result = segment.main(['--video', str(clip), '--out', str(tmp_path / 'o'), '--box', '0', '0', '20', '20'],
+                          segmenter=sseg.FakeSegmenter())
+    saved = json.loads((result['out_dir'] / 'segment_args.json').read_text(encoding='utf-8'))
+    assert saved['model_snapshot_source'] == 'hub cache refs/main at run time'
+    assert 'model_loaded_commit' in saved
+    assert sio.model_snapshot_source(str(tmp_path)).startswith('local folder download metadata')
+    assert sio.loaded_commit(SimpleNamespace(config=SimpleNamespace(_commit_hash='abc123'))) == 'abc123'
+    assert sio.loaded_commit(SimpleNamespace(config=SimpleNamespace())) is None and sio.loaded_commit(None) is None

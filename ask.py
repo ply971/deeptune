@@ -117,9 +117,14 @@ def choose_models(args: argparse.Namespace, device: str, parser: argparse.Argume
     return primary, fallback
 
 
-def save_ask_args(args, vdir: Path, primary: str, fallback, device: str, started: float) -> Path:
+def save_ask_args(args, vdir: Path, primary: str, fallback, device: str, started: float,
+                  answerer: dict | None = None) -> Path:
+    """``answerer`` is the describe() of the model that answered (with the commit its loaded config records)."""
     record = {**vars(args), 'device_resolved': device, 'model_resolved': primary, 'fallback_resolved': fallback,
               'model_snapshot': sio.model_snapshot(primary),
+              'model_snapshot_source': sio.model_snapshot_source(primary),
+              'answered_by': (answerer or {}).get('model_id'),
+              'answered_by_loaded_commit': (answerer or {}).get('loaded_commit'),
               'fallback_snapshot': sio.model_snapshot(fallback) if fallback else None,
               'licence': LICENCE, 'transformers': sio.library_version('transformers'),
               'torch': sio.library_version('torch'), 'seconds': round(time.monotonic() - started, 2),
@@ -210,7 +215,7 @@ def main(argv=None, answerer_factory=None) -> dict:
         'seconds': round(time.monotonic() - started, 2), 'video': video.name,
     }
     sio.write_json(vdir / 'answer.json', record)
-    save_ask_args(args, vdir, primary, fallback, device, started)
+    save_ask_args(args, vdir, primary, fallback, device, started, outcome.answerer)
     if outcome.error:
         print(f'[ask] FAILED: {outcome.error}', file=sys.stderr, flush=True)
     else:

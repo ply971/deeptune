@@ -987,14 +987,20 @@ python segment.py --video park.mp4 --prompt dog --prompt ball --out runs/segment
 `segment.py` follows the objects you mark on one frame (`--prompt_frame`) forward to the end of the video
 (or `--max_frames`) with SAM 2.1 (`facebook/sam2.1-hiera-small`, Apache-2.0, about 0.18 GB) through the
 `transformers` streaming video session: frames are read one at a time and the session's per-frame memory
-is pruned, so memory stays flat on long videos. Points and a box together form one object; words go
+is pruned. The aim is memory that stays flat on long videos: CPU tests with a tiny random SAM 2 show the
+pruned session state staying the same size and the masks unchanged, but the GPU check on the real model
+(`scripts/smoke_segment.py`) has not been run yet. Points and a box together form one object; words go
 through the same detectors as `track.py` (`--detector`, thresholds), overlapping boxes are merged
 (`--nms_iou`) and at most `--max_objects` become objects.
 
 Output in `<out>/<video stem>/`: `masks.npz` (run-length-encoded masks per object and frame, at the video's
 resolution), `mask_stats.csv` (frame, time, object, area, present), `summary.json` (per object: frames
 present, first and last seen, mean area; the most objects visible at once) and `segment_args.json` (the
-settings, the `transformers` version and the model snapshot), plus `overlay.mp4` with `--save_video`.
+settings, the `transformers` version, the model snapshot the hub cache's refs/main (or the local folder's
+download record) named at run time, and the commit on the loaded model's config when transformers records
+one), plus `overlay.mp4` with `--save_video`. When words find nothing, SAM 2 is not loaded and the summary
+says "not run (no objects found)". Frame times are the decoder's own, so variable-frame-rate video keeps its
+real times.
 
 **Limits.** Objects come only from the prompt frame: SAM 2 does not find new objects later, an object can
 drift to a look-alike without notice, and masks can overlap. The count over time is the number of marked
@@ -1020,13 +1026,15 @@ the prompt itself, so nothing is resampled. Decoding is greedy with thinking off
 The model is `Qwen3.5-2B` on a GPU and `Qwen3.5-0.8B` on the CPU (2B on the CPU needs
 `--allow_large_on_cpu`). A complete local folder under `DEEPTUNE_LOCAL_MODELS` (default
 `D:\DeepTuneBenchmarks\models`) is used when present, else the model downloads from Hugging Face (about
-4.6 GB / 1.8 GB). Before loading, free GPU memory is checked and the process is capped to it; if the 2B
+4.6 GB / 1.8 GB). Weights load straight onto the device (`device_map`). On the CPU, available system RAM is
+checked against the float32 weights first. Before loading on a GPU, free GPU memory is checked and the process
+is capped to it; if the 2B
 model does not fit or runs out of memory, the 0.8B model answers and the result says so. A peak above
 `--max_gpu_gb` (default 5.5) is a warning; the answer is kept.
 
 Output in `<out>/<video stem>/`: `answer.json` (`"kind": "model_output"`, the label, question, answer, model,
 licence, the frames with their decoded times and the times the model was told, sampling density, the video
-grid and token counts, peak GPU memory, fallback, warnings), `frames/NN_tSSSS.SSs.jpg` and
+grid and token counts (tokens per frame pair asked for and actually used), peak GPU memory, fallback, warnings), `frames/NN_tSSSS.SSs.jpg` and
 `frames/contact_sheet.jpg` (the evidence), and `ask_args.json`. For "how many" questions use `track.py`,
 which counts with a detector and a tracker; `ask.py` adds that pointer to such answers. A gap between the
 decoded frame times and index / fps (variable-frame-rate phone video) is reported. `scripts/smoke_ask.py`

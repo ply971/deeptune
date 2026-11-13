@@ -374,7 +374,7 @@ class Sam2Segmenter(Segmenter):
     def describe(self) -> dict:
         return {'name': self.name, 'model_id': self.model_id, 'device': self.device, 'dtype': str(self.dtype),
                 'licence': SAM_LICENCES.get(self.model_id, 'see the model card'), 'pruned_memory': self.prune,
-                'memory_window_frames': self.window}
+                'memory_window_frames': self.window, 'loaded_commit': _loaded_commit(self.model)}
 
     def start(self, width, height, prompts):
         self.original_size = (int(height), int(width))
@@ -508,7 +508,12 @@ def build_segment_summary(rows: Sequence[dict], prompts: Sequence[ObjectPrompt],
     }
 
 
-SEGMENTER_NOT_RUN = {'name': 'not run', 'reason': 'no objects found to segment'}
+def _loaded_commit(model):
+    from spatial.io import loaded_commit
+    return loaded_commit(model)
+
+
+SEGMENTER_NOT_RUN ={'name': 'not run', 'reason': 'no objects found to segment'}
 
 
 def segment_video(video, segmenter: Segmenter, prompts: Sequence[ObjectPrompt], out_dir, fmap: FrameMap,

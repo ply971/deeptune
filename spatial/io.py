@@ -242,6 +242,21 @@ def model_snapshot(model: str) -> str | None:
         return None
 
 
+def model_snapshot_source(model: str) -> str:
+    """What :func:`model_snapshot` read, said next to it: it is the snapshot the name pointed to when the run
+    started, not proof of the files loaded (the loaded config's commit is recorded separately when known)."""
+    if Path(str(model)).is_dir():
+        return 'local folder download metadata (.cache/huggingface/download)'
+    return 'hub cache refs/main at run time'
+
+
+def loaded_commit(model) -> str | None:
+    """The commit hash transformers recorded on a loaded model's config, or None (local folders, tiny test models)."""
+    config = getattr(model, 'config', None)
+    value = getattr(config, '_commit_hash', None)
+    return str(value) if value else None
+
+
 def library_version(name: str) -> str | None:
     """An installed package's version without importing it (transformers is heavy)."""
     from importlib import metadata
