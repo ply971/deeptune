@@ -21,6 +21,22 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-13 - V1c/V1d: ML Critic review V-068 fixes (Claude Code, builder)
+- V-068: merge after fixes, no blocker. All 11 items fixed on `video/V1cd-segment-ask` (74a1f91, 1d70fb4, 815a85a, e19b37d, 5888163):
+  1. Ask fallback releases a model that ran out of memory only after leaving the except block (inside it the traceback keeps the model alive); a failed pre-check releases its answerer too. Test: weakref to a model held by the raising frame is dead at release and before the fallback's pre-check (the old order kept it alive, checked).
+  2. QwenAnswerer loads with `device_map=<device>` + dtype (no RAM staging); the CPU pre-check needs RAM for float32 weights + 1 GB (psutil; without it the check is skipped and the answer says so).
+  3. Segment card: clicks and "Use the frame shown" are refused while an overlay plays (overlay frame k is video frame prompt_frame + k*step), asking for "Show my video" first.
+  4. smoke_segment: IoU > 0.5 vs `square_at(f)` at frames 30/90/150 and presence >= 95%; loaded config commit == snapshot when recorded.
+  5. smoke_ask: red-then-blue clip (switch at 5 s), asks end (blue) and start (red); `--force_fallback` runs the release-then-0.8B path once on the GPU.
+  6. CPU tests of QwenAnswerer.answer/precheck with a stub processor and model (argument routing, prompt slicing, EOS vs the token limit, `<think>` removal, CUDA pre-check with patched `mem_get_info`).
+  7. answer.json records tokens per pair asked for and used (video_tokens / temporal patches), with a warning when the processor's floor raised it.
+  8. A video shorter than its header is a clean argument error; frames are shrunk while reading to about twice the processor's target side.
+  9. Segment frame times come from the decoder (`spatial.io.iter_frames_timed` / `decoded_time_s`, shared with Ask).
+  10. Words that find nothing: summary records the segmenter as "not run" and the model as "not run (no objects found)"; the page says SAM 2.1 was not run.
+  11. README: flat SAM 2 memory is the aim, checked on CPU only so far; args files label `model_snapshot` with its source (hub refs/main at run time / local download record) and add the loaded config's commit.
+- Tests (targeted, one file at a time, GPU hidden): test_ask 68 passed, test_segment 42 passed, test_desktop_analyse 202 passed. One test-side edit beyond additions: the VFR test's `read_frames` stub in test_ask.py (a file new on this branch) now passes `max_side` through (`**kw`); its assertions are unchanged.
+- Open: full suite not run (memory; the coordinator runs it); smoke scripts not run (GPU, weights).
+
 ### 2026-11-13 - V1c Segment and V1d Ask on the Analyse Video page (Claude Code, builder)
 - Branch `video/V1cd-segment-ask` (from 3691be8), built to `docs/video-plan/V1cd-plan.md` with the V-067 changes. Commits: dede514 (Segment CLI), bf7ded9 (Segment card), 4540c68 (Ask CLI), d91e98e (Ask card), a00e540 (smoke scripts), then docs.
 - **Segment** (`segment.py`, `spatial/segment.py`): SAM 2.1 (`facebook/sam2.1-hiera-small`, Apache-2.0) through the `transformers` streaming session; points / box / words (detector boxes, NMS, cap) on one prompt frame, propagated forward; per-frame session state pruned (flat memory); masks upscaled with `post_process_masks`; outputs masks.npz (RLE), mask_stats.csv, summary.json, segment_args.json (transformers version, model snapshot), overlay.mp4. Card: click-to-add points (+/- toggle, frame snapped to the step), points/box/words fields, prompt frame, detector, frames step, max frames, long-run warning, overlay in the preview, object table.
