@@ -410,3 +410,17 @@ def test_the_contact_sheet_holds_every_frame():
     frames = np.zeros((6, 48, 64, 3), np.uint8)
     sheet = sask.contact_sheet(frames, [str(i) for i in range(6)], columns=4, thumb_w=80)
     assert sheet.shape == (2 * (60 + 18), 4 * 80, 3)
+
+
+def test_the_smoke_script_clip_shows_a_red_square(tmp_path):
+    """scripts/smoke_ask.py runs with real weights; its known-answer clip is checked here."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'smoke_ask.py'
+    spec = importlib.util.spec_from_file_location('smoke_ask', path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    clip = smoke.synthetic_clip(tmp_path / 'red.mp4', seconds=1.0)
+    frames, _ = sask.read_frames(clip, [0, 9])
+    for rgb in frames:
+        red = (rgb[:, :, 0] > 150) & (rgb[:, :, 1] < 100) & (rgb[:, :, 2] < 100)
+        assert red.mean() > 0.25

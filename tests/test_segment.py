@@ -353,3 +353,19 @@ def test_tiny_real_sam2_through_the_cli_pipeline(clip, tmp_path):
     assert s['segmenter']['dtype'] == 'torch.float32' and s['peak_gpu_gb'] is None
     data = sseg.read_masks(result['out_dir'] / 'masks.npz')
     assert data['frames'] == [2, 4, 6] and data['masks'][(2, 1)].shape == (H, W)
+
+
+def test_the_smoke_script_prompt_box_is_the_red_square_it_draws(tmp_path):
+    """scripts/smoke_segment.py runs on the GPU with real weights; its clip and IoU helper are checked here."""
+    import importlib.util
+    import cv2
+    path = Path(__file__).resolve().parents[1] / 'scripts' / 'smoke_segment.py'
+    spec = importlib.util.spec_from_file_location('smoke_segment', path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    clip, box = smoke.synthetic_clip(tmp_path / 'sq.mp4', frames=12)
+    ok, frame = cv2.VideoCapture(str(clip)).read()
+    assert ok
+    red = (frame[:, :, 2] > 150) & (frame[:, :, 1] < 100)
+    assert smoke.box_iou(red, box) > 0.9
+    assert smoke.box_iou(np.zeros_like(red), box) == 0.0
