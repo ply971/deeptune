@@ -148,21 +148,31 @@ class _ShiftHook:
 class VideoLateFusion(nn.Module):
     """Late fusion: a shared 2D backbone on the first and last sampled frames, embeddings concatenated and merged
     by FC layers. The merge always has a hidden layer, because a linear head on the concatenation cannot compare
-    the two frames. The embedding is the concatenation."""
+    the two frames.
+
+    The embedding follows adjustedDenseNet: with ``added_layers=2`` the hidden layer ``fc1`` is DeepTune's knowledge
+    representation layer, ``embed_size`` wide, and the embedding is its output (before ReLU and ``fc2``). With
+    ``added_layers=1`` the hidden layer is fixed at the concatenation's width and the embedding is the concatenation,
+    the raw features, as DenseNet's one added layer gives. The weights are the same as before, so old checkpoints load;
+    only what ``extract_embed=True`` returns with two added layers changed."""
 
     def __init__(self, frame_model_cls, version, num_classes, added_layers=2, embed_size=1000, freeze_backbone=False,
                  task_type='cls'):
         super().__init__()
         self.backbone, size = _feature_backbone(frame_model_cls, version, num_classes, embed_size, freeze_backbone, task_type)
+        self.added_layers = added_layers
         hidden = embed_size if added_layers == 2 else 2 * size
         self.fc1 = nn.Linear(2 * size, hidden)
         self.fc2 = nn.Linear(hidden, _head_output_size(num_classes, task_type))
-        self.embedding_dim = 2 * size
+        self.embedding_dim = hidden if added_layers == 2 else 2 * size
 
     def forward(self, x, extract_embed=False):
         _check_clip(x)
         features = torch.cat([self.backbone(x[:, 0], extract_embed=True), self.backbone(x[:, -1], extract_embed=True)], dim=1)
-        return features if extract_embed else self.fc2(torch.relu(self.fc1(features)))
+        if extract_embed and self.added_layers != 2:
+            return features
+        embedding = self.fc1(features)
+        return embedding if extract_embed else self.fc2(torch.relu(embedding))
 
 
 class VideoEarlyFusion(nn.Module):

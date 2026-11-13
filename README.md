@@ -403,7 +403,7 @@ in `cli_arguments.json` (as `--pooling`), so evaluation, embedding and `infer.py
 |---|---|---|
 | `frame_pool` (default) | Pools per-frame embeddings, then classifies the pooled embedding. | `--pooling mean\|attention` |
 | `single_frame` | Middle frame only. A baseline: it cannot see motion. | |
-| `late_fusion` | First and last frames, embeddings merged by FC layers. | |
+| `late_fusion` | First and last frames, embeddings merged by FC layers; with `--added_layers 2` the hidden layer is the `--embed_size` embedding. | |
 | `early_fusion` | All frames stacked on an inflated first convolution. ResNet family; the frame count is fixed at build time. With `--freeze_backbone` that convolution stays trainable: its inflated weights cannot tell frame order until trained. | |
 | `slow_fusion` | A native 3D CNN: `--model_version` if it names one, otherwise `r2plus1d_18`. | |
 | `tsm` | Temporal Shift Module in each residual block. ResNet family, no extra parameters. | `--tsm_fold_div` |
@@ -426,6 +426,17 @@ in `cli_arguments.json` (as `--pooling`), so evaluation, embedding and `infer.py
   line only. Its weights download on first use.
 - **Old checkpoints.** Frame-pooling checkpoints from before embeddings were pooled load and predict
   as before (they keep pooling logits).
+- **The embedding layer on every video learner.** Every video model follows the DenseNet image learner
+  (`src/vision/densenet.py`): with `--added_layers 2` (the default) a knowledge representation layer of
+  `--embed_size` units sits before the classification or regression output layer, and the embedding step
+  (`embed_output_*`, `python -m embed.video.embed`) returns that layer, so `--embed_size` is the width of the
+  extracted embeddings. With `--added_layers 1` the embedding is the backbone's raw features. This holds for
+  native 3D models and their LoRA versions, frame pooling, `single_frame`, `late_fusion`, `early_fusion`,
+  `tsm`, `cnn_rnn`, `temporal_transformer`, `two_stream` (`fusion fc`; with `fusion avg` each stream has its own
+  layer and the embedding is both, concatenated), the V-JEPA 2 / VideoMAE probes and `train_feature_head.py`
+  probes (`--added_layers 2 --embed_size N`). `tests/models/test_embedding_layers.py` checks each one.
+  `late_fusion` with `--added_layers 2` used to return the concatenated frame features; it now returns its
+  `--embed_size` layer (weights and predictions unchanged, so re-extract its embeddings).
 - **DenseNet embeddings.** On video, a DenseNet frame model with `--added_layers 1` now embeds to its
   features, not its class logits, so embeddings saved by earlier runs have a different shape. Weights and
   predictions are unchanged. The images embedder still refuses `added_layers` below 2 on DenseNet.
@@ -491,7 +502,10 @@ video (two trims of one video count) or a value of the `group` column, and warns
 `metrics.json` (accuracy, balanced accuracy, macro-F1, confusion matrix; MSE, RMSE, MAE, R2 for regression;
 a `chance` row for a model that only learned the training majority or mean) and per-video `predictions.csv`,
 the input to a paired test. `cli_arguments.json` records the seed, the feature config hash and whether the
-motion weights were trained on motion.
+motion weights were trained on motion. `--added_layers 2 --embed_size N` puts an N-unit embedding layer before the output
+layer, as in the DenseNet learner (the default, `--added_layers 1`, keeps the pooled features as the embedding), and
+`--save_embeddings` writes every split's embeddings to `embeddings_<split>.parquet` (one column per unit, then `label`,
+`video_id` and `group`).
 
 **Token grids and the attentive probe.** A mean-pooled vector throws away where and when something
 happened. `--cache_tokens 8x4x4` keeps a coarse grid, and `train_feature_head.py --head
@@ -548,8 +562,11 @@ Here the encoder stays frozen unless you pass `--unfreeze_backbone` or `--use-pe
 `siglip2_b16` and `dinov3_vitb16` are frozen by default too; `siglip`, which came earlier, is not. `--unfreeze_backbone` is refused
 on any other model and alongside `--freeze-backbone` or `--use-peft`. The head is `--video_arch attentive_probe` (`--probe_width
 --probe_depth --probe_heads`, the default, which the run prints) or `linear_probe`, the plain mean of the tokens. An explicit
-`--pooling mean` or another frame pooling is refused on these clip models, because it would not mean what it says. `--added_layers` and
-`--embed_size` do not shape these heads. Saved weights include the frozen encoder.
+`--pooling mean` or another frame pooling is refused on these clip models, because it would not mean what it says. With
+`--added_layers 2` (deeptune.py's default) the probe ends in DeepTune's embedding layer, as on DenseNet: its pooled features go
+through `--embed_size` units, then ReLU and the output layer, and the embeddings are that layer's output. `--added_layers 1` keeps
+the probe's pooled features as the embedding. Runs saved before this layer existed load in the one-layer form, with a note.
+Saved weights include the frozen encoder.
 The probe defaults to one cross-attention block, while the V-JEPA 2 paper's evaluation uses four.
 
 **Memory on 8 GB.** Not measured yet: `scripts/smoke_modern_backbones.py` reports the peak at the GPU gate. Expect, in order of

@@ -104,7 +104,7 @@ left motion into right motion, which corrupts direction-dependent labels.""")
 # extract_features.py records these in <out>/cli_arguments.json.
 SNIPPET_FEATURE_ARG_NAMES = ('data', 'out', 'streams', 'model_version', 'motion_backbone', 'feature_weights', 'snippet_frames',
                              'snippet_stride', 'cache_tokens', 'batch_size', 'motion_method', 'motion_gain', 'feature_input_size',
-                             'video_backend', 'accept_weights_licence')
+                             'video_backend', 'accept_weights_licence', 'precision')
 
 
 def add_snippet_feature_arguments(parser):
@@ -137,5 +137,9 @@ token grid [N, T, H, W, D] for the attentive probe. An axis is capped at what th
                         help="Square input size. Default: the backbone's own preprocessing.")
     parser.add_argument('--video_backend', choices=['auto', 'torchcodec', 'pyav', 'opencv'], default='auto',
                         help='Decoder (default auto).')
+    parser.add_argument('--precision', choices=['fp32', 'bf16'], default='fp32',
+                        help='Backbone arithmetic (default fp32). bf16 runs the frozen backbone under bfloat16 autocast: '
+                             'about 2.5-3x faster for ViT backbones on a recent GPU, with features that differ slightly '
+                             'from fp32. Recorded in the stream config, so fp32 and bf16 features never mix in one folder.')
     return parser
 

@@ -58,6 +58,64 @@ Keep entries short and factual. This is the handoff between sessions.
 - Open / notes for later: timeline window embeddings (anomaly per window); automatic skip-static threshold; Part B CtxPL will reuse `segments.csv`.
 - **Merged into `video-analysis`** after ML Critic review (V-061: merge after fixes; fixes done, see V-063) via `video/merge-S3-C1`. Full CPU suite on the merge (fb8bffd, `-m "not seed_study"`, nine chunks): **2361 passed, 5 skipped, 0 failed**; `pip check` clean. One chunk's first run had 1 failure in `test_snippet_features.py::test_rotated_motion_is_backend_independent[farneback]` (code untouched by S3/C1); it passed alone 3/3 and in the chunk rerun (339 passed): flaky under load, worth a look.
 
+### 2026-11-05 — UCF101 accuracy push: frozen V-JEPA 2 + SigLIP probes, 92.3 % test (branch `video/embed-layers`)
+- **Asked by the user:** best UCF101 accuracy with new image and video models. The user chose V-JEPA 2 ViT-L as the only new download (SigLIP so400m was already on disk).
+- **Built (ba7feca):** `extract_features.py --precision {fp32,bf16}` runs the frozen backbone under bf16 autocast. It is recorded in the stream config, so fp32 and bf16 features never mix in one folder. It is exposed in the GUI options. 6 new tests in `tests/test_extract_precision.py`; with the related GUI and snippet suites, 347 passed. Speed-up per batch: V-JEPA 2 2.6×, SigLIP 3×.
+- **Features (all 13,320 videos, 0 failures):**
+  - `cache/ucf101-split1-vjepa2_vitl-bf16`: 16 frames, stride 32, token grid T=8; 3.1 h.
+  - `cache/ucf101-split1-siglip-bf16`: 8 frames, stride 64; 3.5 h.
+  - `downloaded_models` in the worktree is a junction to `D:\DeepTuneBenchmarks\models\downloaded_models`, because C: ran out of space.
+- **Protocol:**
+  - Split: train and val come from the grouper study's seed-0 grouped split (group-disjoint inside the official split-1 train list). Test is the official split-1 test list (3,783 clips).
+  - Heads: `train_feature_head.py`, 20 epochs, fixed seed.
+  - Selection on val only, over 4 single heads plus V-JEPA 2/SigLIP ensembles (mean or geometric mean, weight 0.1 to 0.9).
+  - Script: `D:\DeepTuneBenchmarks\tmp-accuracy\score_accuracy.py`. Results: `results/ucf101-accuracy01/final_report.json`.
+- **Results (test):**
+
+  | Model | Val | Test |
+  |---|---|---|
+  | V-JEPA 2 attentive | 86.1 | 85.2 |
+  | V-JEPA 2 linear | 91.3 | 89.0 |
+  | SigLIP attentive | 91.2 | 87.7 |
+  | SigLIP linear | 93.7 | 88.1 |
+  | **Selected: geometric mean, 0.3 V-JEPA 2 + 0.7 SigLIP (linear heads)** | **96.3** | **92.3** |
+
+  - Selected model, test: group-bootstrap 95 % CI 90.6–93.9; top-5 98.8; macro-F1 92.0; ECE 0.039 (0.031 after a temperature of 1.16 fitted on val); Brier 0.117; NLL 0.32.
+  - Mean confidence is 0.98 when right and 0.74 when wrong; 93 of the 291 errors were made with more than 0.9 confidence.
+  - Up from 83.6 % (frozen r3d_18).
+- **Notes:**
+  - Val overstates test by about 4 points: about 70 candidates were selected on one val split.
+  - Linear heads beat attentive heads; the attentive probes look overfit at 20 epochs.
+  - Weakest classes are CricketShot (47 %, mostly taken for CricketBowling), YoYo, LongJump and BalanceBeam.
+- **Next:** LoRA or full fine-tuning of V-JEPA 2 is the path to 95 % or more. Splits 2 and 3 are needed for the standard 3-split mean.
+
+### 2026-11-05 — Embedding layer on every video learner; UCF101 `--grouper` study (branch `video/embed-layers`)
+- **Asked by Dr. Jacob:**
+  1. DeepTune's embedding extraction on the video learners, with a user-sized layer before the output, as in DenseNet.
+  2. A thorough UCF101 evaluation as a real test of `--grouper`.
+- **Built (7fdc2f4):**
+  - `--added_layers 2 --embed_size N` gives every video learner fc1(N) → ReLU → head, and `extract_embed` returns fc1. That covers 2D pooling, the temporal models, the 3D CNNs, the hub probes and the feature-head probes.
+  - `--added_layers 1`, the default, keeps the old head. Old probe checkpoints load through `_load_from_state_dict`.
+  - `train_feature_head.py --save_embeddings` writes `embeddings_<split>.parquet`.
+  - `infer.py` now rebuilds `added_layers` and `embed_size`.
+  - The options are on the GUI Features & Probes page.
+  - Tests: `tests/models/test_embedding_layers.py`, 56 tests. Restoring each original file makes them fail.
+- **Test changed, needs the user's OK (CLAUDE.md rule 3):** `test_hub_backbones.py::test_linear_probe_is_b1s_too` now builds with `added_layers=1`. Not merged until the user agrees.
+- **`--grouper` study (7b5015c):** `benchmarks/grouper_leakage.py` and `scripts/study_grouper_leakage.py`. Run on UCF101 split 1, frozen r3d_18 features (13,320 videos, 0 failures), 5 seeds, test n=3783:
+  - Random validation shares a source group with training for 100 % of its clips, grouped for 0 %.
+  - Optimism (validation − test): random +14.2 pts (95 % CI 13.2–15.2), grouped +1.5 (−2.0 to 5.1).
+  - Paired difference: **+12.7 pts (8.3–17.0)**, positive on all 5 seeds.
+  - Details: `docs/video-plan/reports/embedding-layers-and-grouper.md`. Raw results: `D:\DeepTuneBenchmarks\results\ucf101-grouper-leakage01\`.
+- **First full UCF101 accuracy (campaign03, r3d18_frozen, split 1, seed 42):** 0.836 (95 % CI 0.815–0.857). The campaign was paused by the user after job 1. It needs a controller change to resume from job 2.
+- **Full suite, GPU visible:** `4 failed, 2249 passed, 4 skipped, 107 warnings in 2572.34s (0:42:52)`.
+  - Two of the four are the known GPU test assumptions from 2026-10-31: `test_features_equal_a_direct_backbone_forward` and `test_validation_loss_is_computed_in_float32`.
+  - The other two are new, same kind:
+    - `test_ensemble.py::test_members_of_different_kinds_average_to_the_hand_computed_value` misses by 1.09e-5 against a 1e-5 tolerance.
+    - `test_model_selection_strategies.py::test_mixup_and_cutmix_touch_training_batches_only` compares CPU and CUDA tensors.
+  - All four on CPU: `4 passed in 41.91s`.
+  - A CPU-only full run was stopped twice by Claude Code's low-memory safeguard. 19 % had passed each time, with no failures.
+- **Next:** accuracy push on UCF101, approved by the user: SigLIP so400m (on disk) and V-JEPA 2 ViT-L (download approved) features, probes chosen on grouped validation, then an ensemble, with the test scored once. The 333-job campaign stays paused.
+
 ### 2026-10-31 — B2 and B3 reviews; Phase 3 target changed
 - **Merged, later the same day:** B2 (569790b), B3 (cb5d761), and the pretrained + `two_stream` fix (b42c308: pretrained embeddings use RGB, and the new test fails without the fix). B2's last fix round (464d71b..c564763) and b42c308 were checked by the coordinator, with no fresh ml-critic.
 - **Full suite (CPU, `CUDA_VISIBLE_DEVICES=-1`, at 12493ed):** `1656 passed, 5 skipped, 92 warnings in 1225.02s (0:20:25)`. An earlier run was stopped by Claude Code for low system memory, with no results. `check.ps1` on the GPU is still due.

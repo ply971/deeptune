@@ -233,10 +233,14 @@ class HubVideoModel(nn.Module):
     An encoder with nothing to train runs in eval mode under no_grad, whatever ``train()`` is called with, so frozen
     training keeps no graph for it. ``--trainable_params`` may unfreeze part of it later, so this is read at each call.
     With LoRA, ``lora_rank`` is the rank, ``embedding_layer_size`` when None, and gradient checkpointing is on.
-    The checkpoint holds the encoder's weights too, as every other DeepTune model's does."""
+    The checkpoint holds the encoder's weights too, as every other DeepTune model's does.
+
+    ``added_layers=2`` puts DeepTune's knowledge representation layer of ``embedding_layer_size`` units between the
+    probe's pooled features and its output layer, as adjustedDenseNet does; ``extract_embed=True`` returns that layer.
+    ``added_layers`` 1 or None: the probe's pooled features are the embedding (the layout before this layer existed)."""
 
     def __init__(self, num_classes, version, head='attentive_probe', head_options=None, freeze_backbone=True, task_type='cls',
-                 output_dim=1, use_peft=False, lora_rank=None, embedding_layer_size=16):
+                 output_dim=1, use_peft=False, lora_rank=None, embedding_layer_size=16, added_layers=None):
         super().__init__()
         info = hub_backbone(version)
         if info is None or info.kind != 'video':
@@ -253,8 +257,17 @@ class HubVideoModel(nn.Module):
             self.lora_rank = embedding_layer_size if lora_rank is None else lora_rank
             config = LoraConfig(r=self.lora_rank, lora_alpha=16, lora_dropout=0.1, bias='none', target_modules=_LORA_TARGETS)
             self.model = inject_adapter_in_model(config, self.model)
-        self.head = build_feature_head(head, width, num_classes, task_type, output_dim=output_dim, **(head_options or {}))
-        self.embedding_dim = (head_options or {}).get('width', 256) if head == 'attentive_probe' else width
+        if added_layers not in (None, 1, 2):
+            raise ValueError(f'{version} takes added_layers 1 or 2, got {added_layers}.')
+        self.added_layers = added_layers
+        embed_size = embedding_layer_size if added_layers == 2 else None
+        self.head = build_feature_head(head, width, num_classes, task_type, output_dim=output_dim, embed_size=embed_size,
+                                       **(head_options or {}))
+
+    @property
+    def embedding_dim(self) -> int:
+        """What ``extract_embed=True`` returns: the knowledge representation layer, else the probe's pooled features."""
+        return self.head.embedding_dim
 
     def _encoder_is_fixed(self) -> bool:
         return not any(parameter.requires_grad for parameter in self.model.parameters())
@@ -278,4 +291,4 @@ class HubVideoModel(nn.Module):
 def build_hub_video_model(version, num_classes, freeze_backbone, mode, use_peft, pooling, embed_size, lora_rank, added_layers=None):
     head, options = probe_from_pooling(pooling, version)
     return HubVideoModel(num_classes, version, head, options, freeze_backbone, mode, use_peft=use_peft, lora_rank=lora_rank,
-                         embedding_layer_size=embed_size)
+                         embedding_layer_size=embed_size, added_layers=added_layers)

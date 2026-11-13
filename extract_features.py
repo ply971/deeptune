@@ -229,7 +229,9 @@ class _StreamExtractor:
     def _forward(self, batch: list):
         import torch
         from src.video.feature_backbones import pool_token_grid, resolve_token_grid
-        with torch.inference_mode():
+        bf16 = self.config.get('precision') == 'bf16'
+        device_type = torch.device(self.device).type
+        with torch.inference_mode(), torch.autocast(device_type, dtype=torch.bfloat16, enabled=bf16):
             grid = self.backbone.token_grid(torch.stack(batch).to(self.device))
             self.stored_grid = resolve_token_grid(self.requested_grid, tuple(grid.shape[1:4]))
             pooled = pool_token_grid(grid, self.stored_grid)
@@ -356,7 +358,8 @@ def extract_features(data, out, streams: Sequence[str] = ('rgb',), model_version
                      motion_backbone: str = 'r3d_18', feature_weights: str = 'pretrained', snippet_frames: int = 16,
                      snippet_stride: Optional[int] = None, cache_tokens: str = 'none', batch_size: int = 8,
                      motion_method: str = 'auto', feature_input_size: Optional[int] = None, video_backend: str = 'auto',
-                     device=None, record_arguments: Optional[dict] = None, motion_gain: float = MOTION_GAIN) -> ExtractionReport:
+                     device=None, record_arguments: Optional[dict] = None, motion_gain: float = MOTION_GAIN,
+                     precision: str = 'fp32') -> ExtractionReport:
     """Extract every requested stream of every video in `data` (manifest, parquet or DataFrame) into `out`.
 
     `record_arguments` is written to ``cli_arguments.json`` once the settings and rows have been accepted, so a
@@ -369,6 +372,8 @@ def extract_features(data, out, streams: Sequence[str] = ('rgb',), model_version
     streams = [name for name in STREAMS if name in streams]
     if not streams:
         raise ValueError(f'Choose at least one stream from {", ".join(STREAMS)}.')
+    if precision not in ('fp32', 'bf16'):
+        raise ValueError(f"precision must be 'fp32' or 'bf16', not {precision!r}.")
     stride = snippet_stride or snippet_frames
     grid = parse_token_grid(cache_tokens)
     store = FeatureStore(out)
@@ -385,6 +390,8 @@ def extract_features(data, out, streams: Sequence[str] = ('rgb',), model_version
                   'preprocessing_version': PREPROCESSING_VERSION[stream]}
         if stream == 'motion':  # motion cuts the frame as the rgb backbone does, whatever its own backbone
             config.update(geometry_backbone=model_version, motion_gain=motion_gain, motion_clip_pixels=MOTION_CLIP_PIXELS)
+        if precision != 'fp32':  # only then, so every fp32 folder made before this option keeps its config hash
+            config['precision'] = precision
         store.check_config(stream, config)
         extractors[stream] = _StreamExtractor(stream, config, grid, batch_size, device)
     dataset, columns = open_feature_source(data)
@@ -518,7 +525,7 @@ def main(argv=None) -> int:
                               snippet_frames=args.snippet_frames, snippet_stride=args.snippet_stride,
                               cache_tokens=args.cache_tokens, batch_size=args.batch_size, motion_method=args.motion_method,
                               feature_input_size=args.feature_input_size, video_backend=args.video_backend, motion_gain=args.motion_gain,
-                              record_arguments={name: getattr(args, name) for name in SNIPPET_FEATURE_ARG_NAMES})
+                              precision=args.precision, record_arguments={name: getattr(args, name) for name in SNIPPET_FEATURE_ARG_NAMES})
     print(json.dumps({'extracted': report.extracted, 'skipped': report.skipped, 'failed': len(report.failed),
                       'seconds': round(report.seconds, 2), 'megabytes_written': round(report.bytes_written / 1e6, 3)}))
     if report.failed:

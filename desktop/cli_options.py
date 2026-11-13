@@ -604,6 +604,8 @@ EXTRACT_OPTIONS = (
     Opt('--video_backend', CHOICE, 'Decoder', 'Default auto.', 'auto', ('auto', 'torchcodec', 'pyav', 'opencv'), F_MAIN),
     Opt('--accept_weights_licence', MULTI, 'I accept the licence of these weights', 'Opt-in weights such as VideoMAE.', (),
         HUB_LICENCES, F_MAIN),
+    Opt('--precision', CHOICE, 'Precision', 'fp32 (default) or bf16: 2.5-3x faster for ViT backbones on a recent GPU, '
+        'slightly different features.', 'fp32', ('fp32', 'bf16'), F_MAIN),
 )
 P_MAIN = 'Train a probe'
 PROBE_OPTIONS = (
@@ -626,6 +628,12 @@ PROBE_OPTIONS = (
     Opt('--probe_width', INT, 'Probe width', 'attentive_probe (default 256).', 256, (), P_MAIN),
     Opt('--probe_depth', INT, 'Probe depth', 'attentive_probe, 1 to 4 (default 1).', 1, (), P_MAIN),
     Opt('--probe_heads', INT, 'Probe heads', 'attentive_probe (default 4).', 4, (), P_MAIN),
+    Opt('--added_layers', CHOICE, 'Added layers', '1: the pooled features are the embedding. 2: an embedding layer of '
+        'Embedding size units before the output layer, as in the DenseNet learner (default 1).', 1, (1, 2), P_MAIN),
+    Opt('--embed_size', OPT_INT, 'Embedding size', 'Units in the embedding layer with 2 added layers (blank: 1000).', None,
+        (), P_MAIN),
+    Opt('--save_embeddings', BOOL, 'Save embeddings', "Write each split's embeddings to embeddings_<split>.parquet.", False,
+        (), P_MAIN),
     Opt('--num_workers', INT, 'DataLoader workers', 'Default 0.', 0, (), P_MAIN),
     Opt('--fixed-seed', BOOL, 'Use a reproducible seed (42)', '', False, (), P_MAIN),
 )

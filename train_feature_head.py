@@ -12,6 +12,15 @@ import json
 import sys
 from pathlib import Path
 
+DEFAULT_EMBED_SIZE = 1000  # deeptune.py's default --embed_size
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f'must be a positive integer, got {value}')
+    return number
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Train a head (attentive or linear probe) on cached snippet features.')
@@ -34,6 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--probe_width', type=int, default=256, help='attentive_probe: token width (default 256).')
     p.add_argument('--probe_depth', type=int, default=1, help='attentive_probe: cross-attention blocks, 1 to 4 (default 1).')
     p.add_argument('--probe_heads', type=int, default=4, help='attentive_probe: attention heads (default 4).')
+    p.add_argument('--added_layers', type=int, choices=[1, 2], default=1,
+                   help="1 (default): the probe's pooled features are the embedding and one layer predicts. 2: a knowledge "
+                        "representation layer of --embed_size units sits before the output layer, as in DeepTune's "
+                        'DenseNet learner, and is the embedding.')
+    p.add_argument('--embed_size', type=_positive_int, default=None,
+                   help='Width of the knowledge representation layer with --added_layers 2 (default 1000, as deeptune.py).')
+    p.add_argument('--save_embeddings', action='store_true',
+                   help="After training, write each split's embeddings (what extract_embed returns) to "
+                        'embeddings_<split>.parquet: one column per dimension, then label, video_id and group.')
     p.add_argument('--num_workers', type=int, default=0, help='DataLoader workers (default 0: cached features load fast).')
     p.add_argument('--fixed-seed', dest='fixed_seed', action='store_true', help='Use fixed seed 42.')
     return p
@@ -122,6 +140,29 @@ def evaluate_head(model, loader, mode, predictions_path=None, train_labels=None)
     return {**metrics, 'n': len(truth)}
 
 
+def extract_head_embeddings(model, loader):
+    """One row per video: the head's ``extract_embed=True`` output (columns 0..D-1, as embed/video/embed.py writes),
+    then ``label``, ``video_id`` and, when the rows have one, ``group``."""
+    import numpy as np
+    import pandas as pd
+    import torch
+    from options import DEVICE
+    model.eval()
+    embeddings, labels = [], []
+    with torch.no_grad():
+        for inputs, batch_labels in loader:
+            embeddings.append(model(inputs.to(DEVICE), extract_embed=True).float().cpu().numpy())
+            labels.extend(batch_labels.numpy().reshape(-1).tolist())
+    if not embeddings:
+        raise ValueError('Cannot extract embeddings from an empty feature dataset.')
+    table = pd.DataFrame(np.concatenate(embeddings))
+    table['label'] = labels
+    table['video_id'] = loader.dataset.video_ids
+    if getattr(loader.dataset, 'groups', None) is not None:
+        table['group'] = loader.dataset.groups
+    return table
+
+
 def feature_provenance(dataset):
     """What the probe's features were made with, for its run output."""
     streams = dataset.store.info()['streams']
@@ -153,7 +194,12 @@ def train(args: argparse.Namespace) -> Path:
         splits['test'] = test_set
     audit = audit_splits(splits)
     options = dict(width=args.probe_width, depth=args.probe_depth, num_heads=args.probe_heads) if args.head == 'attentive_probe' else {}
-    model = build_feature_head(args.head, train_set.feature_dim(), args.num_classes, args.mode, **options)
+    if args.added_layers == 2 and args.embed_size is None:
+        args.embed_size = DEFAULT_EMBED_SIZE
+    elif args.added_layers == 1 and args.embed_size is not None:
+        print(f'--embed_size {args.embed_size} is ignored: it sets the knowledge representation layer, which needs --added_layers 2.')
+    embed_size = args.embed_size if args.added_layers == 2 else None
+    model = build_feature_head(args.head, train_set.feature_dim(), args.num_classes, args.mode, embed_size=embed_size, **options)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / 'split_audit.json').write_text(json.dumps(audit, indent=2), encoding='utf-8')
     trainer = Trainer(model, train_loader=_loader(train_set, args.batch_size, True, args.num_workers),
@@ -164,13 +210,21 @@ def train(args: argparse.Namespace) -> Path:
     weights = args.out / 'model_weights.pth'
     trainer.saveModel(path=str(weights))
     arguments = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    arguments.update(input_dim=train_set.feature_dim(), seed=seed, **feature_provenance(train_set))
+    arguments.update(input_dim=train_set.feature_dim(), embedding_dim=model.embedding_dim, seed=seed, **feature_provenance(train_set))
     (args.out / 'cli_arguments.json').write_text(json.dumps(arguments, indent=2), encoding='utf-8')
     if args.test_df:
         metrics = evaluate_head(model, _loader(test_set, args.batch_size, False, 0), args.mode,
                                 predictions_path=args.out / 'predictions.csv', train_labels=train_set.labels)
         (args.out / 'metrics.json').write_text(json.dumps(metrics, indent=2), encoding='utf-8')
         print(f'Test: {metrics}')
+    if args.save_embeddings:
+        sources = {'train': args.train_df, 'val': args.val_df, **({'test': args.test_df} if args.test_df else {})}
+        for name, source in sources.items():
+            # Evaluation sampling (evenly spaced snippets) for every split, so the training rows' embeddings are reproducible.
+            dataset = CachedFeatureDataset(source, train=False, **common)
+            path = args.out / f'embeddings_{name}.parquet'
+            extract_head_embeddings(model, _loader(dataset, args.batch_size, False, 0)).to_parquet(path, index=False)
+            print(f'{name} embeddings ({model.embedding_dim} dimensions): {path}')
     return weights
 
 

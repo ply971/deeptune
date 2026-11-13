@@ -126,9 +126,10 @@ and screen-reader support remain limited by Dear PyGui.
   finished `predictions.csv` tables; label-mapping verification and the licence choice. Shows
   `ensemble.json`, the metrics and the predictions.
 - **Features & Probes** - `extract_features.py` (streams, backbone, snippets, token grid, motion, decoder)
-  and `train_feature_head.py` (attentive or linear probe on the cached features, with its splits and
-  hyperparameters), each with its own launch button and reproducible command; shows the feature folder and
-  the probe's test metrics. **3. Cluster clips and find unusual ones** runs `analyse_embeddings.py` on a run's
+  and `train_feature_head.py` (attentive or linear probe on the cached features, with its splits,
+  hyperparameters, added layers, embedding size and "Save embeddings"), each with its own launch button and
+  reproducible command; shows the feature folder and the probe's test metrics.
+  **3. Cluster clips and find unusual ones** runs `analyse_embeddings.py` on a run's
   embeddings: PCA/LDA, K-Means and hierarchical clustering (and how well they match the labels), and an
   autoencoder that lists the most unusual clips first.
 - **Evaluate & Benchmarks** (G2) - one block per tool, each with every flag, its own button and its
