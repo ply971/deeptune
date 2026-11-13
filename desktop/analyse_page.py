@@ -582,6 +582,8 @@ def on_mouse_clicked(sender: Any = 0, app_data: Any = None) -> None:
         return
     if not dpg.is_item_hovered(IMAGE):
         return
+    if _overlay_is_shown():
+        return
     mouse = dpg.get_mouse_pos(local=False)
     left, top = dpg.get_item_rect_min(IMAGE)
     width, height = dpg.get_item_rect_size(IMAGE)
@@ -591,8 +593,20 @@ def on_mouse_clicked(sender: Any = 0, app_data: Any = None) -> None:
     add_point_at_display(mouse[0] - left, mouse[1] - top, width, height, frame)
 
 
+OVERLAY_FRAME_NOTE = ('Click "Show my video" first: points and the prompt frame are taken from your video. An overlay '
+                      'shows only the frames it segmented or tracked, so its frame numbers are not your video\'s.')
+
+
+def _overlay_is_shown() -> bool:
+    """True (and says why) while an overlay plays: overlay frame k is video frame prompt_frame + k * step, not k."""
+    if _showing_overlay:
+        _problem(SEGMENT, OVERLAY_FRAME_NOTE)
+        return True
+    return False
+
+
 def on_use_shown_frame(sender: Any = 0, app_data: Any = None) -> None:
-    if _player is None:
+    if _player is None or _overlay_is_shown():
         return
     _player.pause()
     step = max(1, int(dpg.get_value('analyse_segment_every_n_input')))
@@ -983,9 +997,14 @@ def _render_segmentation(results: analyse.SegmentResults) -> None:
         dpg.add_text(f'Per-frame areas and presence: {results.stats_csv}', parent=parent, color=_colors().muted, wrap=0)
     if results.overlay is None:
         dpg.add_text('No overlay video was written for this run.', parent=parent, color=_colors().warning, wrap=0)
-    source = f'Produced by SAM 2.1, not your trained model: {results.model}'
-    if results.detector:
-        source += f'; objects from words found by {results.detector}'
+    if results.sam_ran:
+        source = f'Produced by SAM 2.1, not your trained model: {results.model}'
+        if results.detector:
+            source += f'; objects from words found by {results.detector}'
+    else:
+        source = 'SAM 2.1 was not run: no objects were found to segment'
+        if results.detector:
+            source += f' (words searched by {results.detector})'
     dpg.add_text(source, parent=parent, color=_colors().analysis, wrap=0)
     for caveat in results.caveats:  # the frames-step caveat is a warning, the rest are standing limits
         dpg.add_text(caveat, parent=parent, wrap=0,
