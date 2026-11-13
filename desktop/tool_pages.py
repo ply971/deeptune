@@ -34,7 +34,7 @@ from desktop.runner import RunHandle, start_tool_run, tool_argv
 PREFIX = {'select_model': 'sel', 'ensemble': 'ens', 'extract_features': 'feat', 'train_feature_head': 'probe',
           'analyse_embeddings': 'emb', 'localization_report': 'loc', 'eval_report': 'evrep', 'abstention_fit': 'absfit',
           'run_motion_benchmark': 'motion', 'timeline_untrimmed': 'tlx', 'benchmark_mot17_botsort': 'motpub',
-          'benchmark_mot17_e2e': 'mote2e', 'train_cat_detector': 'cat'}
+          'benchmark_mot17_e2e': 'mote2e', 'train_cat_detector': 'cat', 'study_grouper_leakage': 'grp'}
 PAGE = {'select_model': 'select', 'ensemble': 'ensemble', 'extract_features': 'features', 'train_feature_head': 'features',
         'analyse_embeddings': 'features', **{tool: 'evaluate' for tool in tools.EVALUATE_TOOLS}}
 LOG = {'select': 'select_log', 'ensemble': 'ensemble_log', 'features': 'features_log', 'evaluate': 'evaluate_log'}
@@ -48,7 +48,8 @@ EVALUATE_GROUPS = (
                             'the calibration rows).', ('localization_report', 'eval_report', 'abstention_fit')),
     ('BENCHMARKS AND EXPERIMENTS', 'These train models or run detectors, usually on the GPU, for minutes to hours. Close '
                                    'other heavy programs first; lower the batch size or workers if memory runs out.',
-     ('run_motion_benchmark', 'timeline_untrimmed', 'benchmark_mot17_botsort', 'benchmark_mot17_e2e', 'train_cat_detector')),
+     ('run_motion_benchmark', 'timeline_untrimmed', 'benchmark_mot17_botsort', 'benchmark_mot17_e2e', 'train_cat_detector',
+      'study_grouper_leakage')),
 )
 EVALUATE_INTRO = {
     'localization_report': 'Detection mAP at tIoU 0.1-0.9, per-class AP and boundary error of predicted segments (e.g. '
@@ -67,11 +68,13 @@ EVALUATE_INTRO = {
                            "frames, scored by TrackEval.",
     'train_cat_detector': 'Fine-tune the detector on Oxford-IIIT Pet cat boxes (dogs as negatives); the official test '
                           'images never choose epochs or thresholds.',
+    'study_grouper_leakage': 'Does --grouper stop leakage? The same probe trains on a grouped and on a random validation '
+                             'split of the same rows (cached features); both are scored on a group-disjoint test list.',
 }
 EVALUATE_BUTTON = {'localization_report': 'Score segments', 'eval_report': 'Write report', 'abstention_fit': 'Fit rule',
                    'run_motion_benchmark': 'Run benchmark', 'timeline_untrimmed': 'Run experiment',
                    'benchmark_mot17_botsort': 'Run benchmark', 'benchmark_mot17_e2e': 'Run benchmark',
-                   'train_cat_detector': 'Train'}
+                   'train_cat_detector': 'Train', 'study_grouper_leakage': 'Run study'}
 COMMAND_TAG = {'select_model': 'select_command', 'ensemble': 'ensemble_command',
                **{tool: f'{tool}_command' for tool in ('extract_features', 'train_feature_head', 'analyse_embeddings',
                                                        *tools.EVALUATE_TOOLS)}}

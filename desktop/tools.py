@@ -57,6 +57,8 @@ TOOLS = {tool.name: tool for tool in (
          checkout_only=True, results=('report.json',)),
     Tool('train_cat_detector', 'scripts/train_cat_detector.py', co.CAT_DETECTOR_OPTIONS, 'Cat detector training',
          checkout_only=True, results=('report.json',)),
+    Tool('study_grouper_leakage', 'scripts/study_grouper_leakage.py', co.GROUPER_STUDY_OPTIONS, 'Grouper leakage study',
+         checkout_only=True, results=('result.json', 'runs.csv')),
 )}
 
 
@@ -105,7 +107,7 @@ def validate_tool(cfg: ToolConfig, leading=()) -> list[str]:
              'localization_report': _localization_issues, 'abstention_fit': _abstention_fit_issues,
              'benchmark_mot17_botsort': _mot17_issues, 'benchmark_mot17_e2e': _mot17_issues,
              'timeline_untrimmed': _timeline_experiment_issues, 'run_motion_benchmark': _motion_issues,
-             'train_cat_detector': _cat_detector_issues}[cfg.tool]
+             'train_cat_detector': _cat_detector_issues, 'study_grouper_leakage': _grouper_study_issues}[cfg.tool]
     return issues + check(cfg)
 
 
@@ -556,7 +558,7 @@ def feature_sections(out_dir: Path) -> list[Section]:
 
 # --- G2: the Evaluate & Benchmarks page ------------------------------------------------------------------------------
 EVALUATE_TOOLS = ('localization_report', 'eval_report', 'abstention_fit', 'run_motion_benchmark', 'timeline_untrimmed',
-                  'benchmark_mot17_botsort', 'benchmark_mot17_e2e', 'train_cat_detector')
+                  'benchmark_mot17_botsort', 'benchmark_mot17_e2e', 'train_cat_detector', 'study_grouper_leakage')
 NOT_FIT_NAMES = ('validation', 'test', 'train')  # abstention_fit.py refuses these as the calibration rows' name
 
 
@@ -643,6 +645,16 @@ def _motion_issues(cfg: ToolConfig) -> list[str]:
     issues += _at_least(cfg, ('n_train', 'n_test', 'n_val', 'epochs', 'batch_size', 'embed_size', 'threads'))
     issues += _at_least(cfg, ('size', 'resize'), 16) + _at_least(cfg, ('num_frames',), 2)
     return issues + _positive(cfg, ('lr',))
+
+
+def _grouper_study_issues(cfg: ToolConfig) -> list[str]:
+    issues = (_exists('Feature folder', cfg.get('features')) + _exists('Development rows', cfg.get('df'))
+              + _exists('Test rows', cfg.get('test_df')))
+    if cfg.get('num_classes') is not None and cfg.get('num_classes') < 2:
+        issues.append('Classes must be at least 2.')
+    if any(not str(seed).lstrip('-').isdigit() for seed in cfg.get('seeds') or ()):
+        issues.append('Split seeds must be whole numbers.')
+    return issues
 
 
 def _cat_detector_issues(cfg: ToolConfig) -> list[str]:

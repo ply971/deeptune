@@ -147,7 +147,8 @@ and screen-reader support remain limited by Dear PyGui.
     the laptop runs low on memory), the **MOT17 tracking benchmark** with public detections
     (`scripts/benchmark_mot17_botsort.py`: variants, detection sets, dev/held-out videos, Re-ID cnn / osnet /
     color, both appearance gates), the **MOT17 end-to-end benchmark** (`scripts/benchmark_mot17_e2e.py`:
-    detectors x trackers) and **cat detector training** (`scripts/train_cat_detector.py`). These run from a
+    detectors x trackers), **cat detector training** (`scripts/train_cat_detector.py`) and the **grouper leakage
+    study** (`scripts/study_grouper_leakage.py`: grouped vs random validation on cached features). These run from a
     source checkout only (`scripts/` is not packaged; the packaged app says so instead of starting them). They
     use the GPU for minutes to hours.
 

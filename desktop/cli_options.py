@@ -858,6 +858,22 @@ TIMELINE_EXPERIMENT_OPTIONS = (
         '(use this if the laptop runs low on memory).', (), remainder=True),
 )
 
+# scripts/study_grouper_leakage.py
+GROUPER_STUDY_OPTIONS = (
+    Opt('--features', TEXT, 'Feature folder', 'From extract_features.py, covering the development and test rows.', None,
+        required=True, browse='folder'),
+    Opt('--df', TEXT, 'Development rows', 'Parquet with videos, labels, group and video_id (e.g. UCF101 split 1 '
+        'development.parquet).', None, required=True, browse='file'),
+    Opt('--test_df', TEXT, 'Test rows', 'Group-disjoint test rows (parquet), e.g. the official UCF101 test list.', None,
+        required=True, browse='file'),
+    Opt('--num_classes', OPT_INT, 'Classes', 'Number of classes (UCF101: 101).', None, required=True),
+    Opt('--out', TEXT, 'Output folder', 'result.json and runs.csv go here.', None, required=True, browse='folder'),
+    Opt('--seeds', WORDS, 'Split seeds', 'One grouped and one random validation split per seed (default 0 1 2 3 4).',
+        (0, 1, 2, 3, 4)),
+    Opt('--head_flags', LINES, 'More train_feature_head.py flags (one word per line)', 'The same in both arms, e.g. '
+        '--head on one line and linear_probe on the next.', (), remainder=True),
+)
+
 # scripts/run_motion_benchmark.py
 MOTION_TASKS = ('direction', 'scene_bias', 'periodic', 'speed')
 MOTION_BENCHMARK_OPTIONS = (

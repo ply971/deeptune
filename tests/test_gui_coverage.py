@@ -62,7 +62,8 @@ def _parsers():
     g2 = {'localization_report.py': localization_report.build_parser(), 'report.py': report.build_parser(),
           'abstention_fit.py': abstention_fit._parser(),
           **{f'{name}.py': _script_parser(name) for name in ('run_motion_benchmark', 'timeline_untrimmed', 'benchmark_mot17_botsort',
-                                                             'benchmark_mot17_e2e', 'train_cat_detector')}}
+                                                             'benchmark_mot17_e2e', 'train_cat_detector',
+                                                             'study_grouper_leakage')}}
     return {**g2, 'deeptune.py': deeptune.build_parser(), 'infer.py': infer.build_parser(), 'select_model.py': select_model.build_parser(),
             'ensemble.py': ensemble.build_parser(), 'extract_features.py': extract_features.build_parser(),
             'train_feature_head.py': train_feature_head.build_parser(), 'track.py': track.get_parser(),
@@ -77,18 +78,20 @@ SPECS = {'deeptune.py': co.DEEPTUNE_OPTIONS, 'infer.py': co.INFER_OPTIONS, 'sele
          'localization_report.py': co.LOCALIZATION_OPTIONS, 'report.py': co.EVAL_REPORT_OPTIONS,
          'abstention_fit.py': co.ABSTENTION_FIT_OPTIONS, 'run_motion_benchmark.py': co.MOTION_BENCHMARK_OPTIONS,
          'timeline_untrimmed.py': co.TIMELINE_EXPERIMENT_OPTIONS, 'benchmark_mot17_botsort.py': co.MOT17_BOTSORT_OPTIONS,
-         'benchmark_mot17_e2e.py': co.MOT17_E2E_OPTIONS, 'train_cat_detector.py': co.CAT_DETECTOR_OPTIONS}
+         'benchmark_mot17_e2e.py': co.MOT17_E2E_OPTIONS, 'train_cat_detector.py': co.CAT_DETECTOR_OPTIONS,
+         'study_grouper_leakage.py': co.GROUPER_STUDY_OPTIONS}
 PAGE_PREFIXES = {'deeptune.py': 'dt', 'infer.py': 'infer', 'select_model.py': 'sel', 'ensemble.py': 'ens',
                  'extract_features.py': 'feat', 'train_feature_head.py': 'probe', 'track.py': 'track',
                  'analyse_embeddings.py': 'emb', 'localization_report.py': 'loc', 'report.py': 'evrep',
                  'abstention_fit.py': 'absfit', 'run_motion_benchmark.py': 'motion', 'timeline_untrimmed.py': 'tlx',
-                 'benchmark_mot17_botsort.py': 'motpub', 'benchmark_mot17_e2e.py': 'mote2e', 'train_cat_detector.py': 'cat'}
+                 'benchmark_mot17_botsort.py': 'motpub', 'benchmark_mot17_e2e.py': 'mote2e', 'train_cat_detector.py': 'cat',
+                 'study_grouper_leakage.py': 'grp'}
 TOOL = {'select_model.py': 'select_model', 'ensemble.py': 'ensemble', 'extract_features.py': 'extract_features',
         'train_feature_head.py': 'train_feature_head', 'analyse_embeddings.py': 'analyse_embeddings',
         'localization_report.py': 'localization_report', 'report.py': 'eval_report', 'abstention_fit.py': 'abstention_fit',
         'run_motion_benchmark.py': 'run_motion_benchmark', 'timeline_untrimmed.py': 'timeline_untrimmed',
         'benchmark_mot17_botsort.py': 'benchmark_mot17_botsort', 'benchmark_mot17_e2e.py': 'benchmark_mot17_e2e',
-        'train_cat_detector.py': 'train_cat_detector'}
+        'train_cat_detector.py': 'train_cat_detector', 'study_grouper_leakage.py': 'study_grouper_leakage'}
 # deeptune.py flags that only apply to tables and time series; every other one must work in a video run.
 NOT_VIDEO = {'--type', '--continuous_cols', '--categorical_cols', '--finetuning-mode', '--time_idx_column', '--modality'}
 
@@ -273,6 +276,8 @@ class Studio:
             ('benchmark_mot17_botsort.py', 'data'): str(t / 'mot17'), ('benchmark_mot17_botsort.py', 'trackeval'): str(t / 'trackeval'),
             ('benchmark_mot17_e2e.py', 'data'): str(t / 'mot17'), ('benchmark_mot17_e2e.py', 'trackeval'): str(t / 'trackeval'),
             ('train_cat_detector.py', 'data'): str(t / 'pets'),
+            ('study_grouper_leakage.py', 'features'): str(t / 'features'), ('study_grouper_leakage.py', 'df'): str(t / 'rows.csv'),
+            ('study_grouper_leakage.py', 'test_df'): str(t / 'rows.csv'),
         }
         if key == 'out' and entry in TOOL:  # an output folder is created when the run starts: keep it under tmp
             return str(t / f'{TOOL[entry]}_out')
@@ -382,6 +387,8 @@ class Studio:
             'benchmark_mot17_botsort.py': [{'data': str(t / 'mot17'), 'trackeval': str(t / 'trackeval'), 'out': str(t / 'mot_public')}],
             'benchmark_mot17_e2e.py': [{'data': str(t / 'mot17'), 'trackeval': str(t / 'trackeval'), 'out': str(t / 'mot_e2e')}],
             'train_cat_detector.py': [{'data': str(t / 'pets'), 'out': str(t / 'cat')}],
+            'study_grouper_leakage.py': [{'features': str(t / 'features'), 'df': str(t / 'rows.csv'),
+                                          'test_df': str(t / 'rows.csv'), 'num_classes': 3, 'out': str(t / 'grouper')}],
         }[entry]
 
     # A flag the tool only accepts beside another setting is tried with that setting too.
