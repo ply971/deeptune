@@ -10,6 +10,8 @@ Modules
 - :mod:`spatial.io`       frame reading and the output files (detections.json,
   MOTChallenge tracks.csv, summary.json).
 - :mod:`spatial.draw`     annotated MP4 overlay.
+- :mod:`spatial.segment`  SAM 2.1 video segmentation in streaming mode (V1c), with a
+  :class:`~spatial.segment.FakeSegmenter` for tests.
 
 Boxes are always ``(x1, y1, x2, y2)`` in pixels of the original frame unless a
 function says otherwise (MOT files use ``(left, top, width, height)``).

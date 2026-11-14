@@ -50,7 +50,8 @@ if str(ROOT) not in sys.path:
 _TOOL_WORKERS = ("select_model", "ensemble", "extract_features", "train_feature_head", "analyse_embeddings",
                  # G2: the evaluators run by module name (desktop/tools.TOOLS[...].module); scripts/ is checkout-only
                  "evaluators.video.localization_report", "evaluators.video.report", "evaluators.video.abstention_fit")
-if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", "--track-worker", "--tool-worker"):
+if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", "--track-worker", "--tool-worker",
+                                           "--segment-worker", "--ask-worker"):
     # PyInstaller's windowed bootloader doesn't reliably pick up
     # PYTHONIOENCODING for this process's stdio the way a plain python.exe
     # does -- confirmed by testing: even with runner.py's env=utf-8 set,
@@ -72,6 +73,12 @@ if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", 
     elif sys.argv[1] == "--track-worker":
         import track
         sys.exit(track.cli(sys.argv[2:]))
+    elif sys.argv[1] == "--segment-worker":  # V1c, the Analyse Video page's Segment card
+        import segment
+        sys.exit(segment.cli(sys.argv[2:]))
+    elif sys.argv[1] == "--ask-worker":  # V1d, the Analyse Video page's Ask card
+        import ask
+        sys.exit(ask.cli(sys.argv[2:]))
     elif sys.argv[1] == "--tool-worker":  # G1: the frozen build's select_model / ensemble / feature scripts
         import importlib
         if len(sys.argv) < 3 or sys.argv[2] not in _TOOL_WORKERS:

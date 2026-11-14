@@ -690,6 +690,51 @@ TRACK_OPTIONS = (
 )
 
 # ---------------------------------------------------------------------------------------------------------------------
+# segment.py (Analyse Video page, Segment card, V1c). The card's own controls send --video, --out, --point, --box,
+# --prompt, --prompt_frame, --detector, --every_n_frames, --max_frames and --save_video; these add the rest.
+# ---------------------------------------------------------------------------------------------------------------------
+SEG_MORE = 'More segmentation options'
+SEGMENT_OPTIONS = (
+    Opt('--model', TEXT, 'SAM 2 model', 'Hugging Face id or local folder of a SAM 2 video model (default '
+        'facebook/sam2.1-hiera-small, Apache-2.0, about 0.18 GB).', 'facebook/sam2.1-hiera-small', (), SEG_MORE,
+        browse='folder'),
+    Opt('--min_area_px', INT, 'Minimum area (pixels)', 'An object counts as present on a frame when SAM 2 scores it '
+        'present and its mask has at least this many pixels (default 16).', 16, (), SEG_MORE),
+    Opt('--max_objects', INT, 'Most objects from words', 'At most this many detector boxes become objects, best score '
+        'first (default 10).', 10, (), SEG_MORE),
+    Opt('--detector_model', TEXT, 'Detector model', 'For words: Hugging Face id or local folder (blank: the detector '
+        'default).', None, (), SEG_MORE, browse='folder'),
+    Opt('--box_threshold', OPT_FLOAT, 'Box threshold', 'For words: minimum detector box score (blank: the detector '
+        'default).', None, (), SEG_MORE),
+    Opt('--text_threshold', OPT_FLOAT, 'Text threshold', 'Grounding DINO only (blank: 0.25).', None, (), SEG_MORE),
+    Opt('--nms_iou', FLOAT, 'Same-object IoU', 'Detector boxes overlapping above this IoU are one object (default 0.5; '
+        '1 or more disables).', 0.5, (), SEG_MORE),
+    Opt('--device', CHOICE, 'Device', 'auto (default): CUDA if available.', 'auto', ('auto', 'cpu', 'cuda', 'cuda:0', 'cuda:1'),
+        SEG_MORE),
+)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ask.py (Analyse Video page, Ask card, V1d). The question, frames, window and model are the card's own controls.
+# ---------------------------------------------------------------------------------------------------------------------
+ASK_MORE = 'More options for Ask'
+ASK_OPTIONS = (
+    Opt('--fallback_model', TEXT, 'Fallback model', 'Answers when the first model does not fit in GPU memory. Blank: '
+        'Qwen3.5-0.8B after Qwen3.5-2B; "none" turns the fallback off.', None, (), ASK_MORE, browse='folder'),
+    Opt('--pair_gap_s', FLOAT, 'Seconds within a pair', 'The model reads frames in pairs; the two frames of a pair are '
+        'about this far apart (default 0.5).', 0.5, (), ASK_MORE),
+    Opt('--frame_tokens', INT, 'Detail per frame pair', 'Vision tokens per frame pair: more is sharper, slower and uses '
+        'more memory (default 256, about 512x512 for a square frame).', 256, (), ASK_MORE),
+    Opt('--max_new_tokens', INT, 'Longest answer (tokens)', 'An answer cut off at this length is shown as "no final '
+        'answer" (default 256).', 256, (), ASK_MORE),
+    Opt('--max_gpu_gb', FLOAT, 'GPU memory budget (GB)', 'A peak above this is reported as a warning; the answer is '
+        'kept (default 5.5).', 5.5, (), ASK_MORE),
+    Opt('--allow_large_on_cpu', BOOL, 'Allow Qwen3.5-2B on the CPU', 'Slow, and about 9 GB of RAM.', False, (),
+        ASK_MORE),
+    Opt('--device', CHOICE, 'Device', 'auto (default): CUDA if available.', 'auto', ('auto', 'cpu', 'cuda', 'cuda:0', 'cuda:1'),
+        ASK_MORE),
+)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Device: not a flag of deeptune.py or the other training scripts (they take CUDA when torch sees it). The GUI hides
 # the GPU from a run with CUDA_VISIBLE_DEVICES, the same switch CLAUDE.md documents for the command line.
 # ---------------------------------------------------------------------------------------------------------------------

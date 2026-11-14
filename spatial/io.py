@@ -98,6 +98,33 @@ def iter_frames(path, every_n: int = 1, max_frames: int | None = None
         cap.release()
 
 
+def decoded_time_s(cap, index: int, fps: float) -> float:
+    """The time of the frame ``cap`` just decoded, from the decoder (``CAP_PROP_POS_MSEC``, right on variable-frame-
+    rate video), else ``index / fps`` when the decoder gives no usable time."""
+    import cv2
+    msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+    usable = msec is not None and math.isfinite(msec) and (msec > 0 or index == 0)
+    return round(float(msec / 1000 if usable else index / fps), 4)
+
+
+def iter_frames_timed(path, fps: float | None = None) -> Iterator[tuple[int, np.ndarray, float]]:
+    """Yield ``(frame_index, rgb_uint8 [H, W, 3], time_s)`` for every decoded frame, with the decoder's own time
+    (:func:`decoded_time_s`)."""
+    import cv2
+    fps = fps or video_info(path).fps
+    cap = _open(path)
+    try:
+        i = 0
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            yield i, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), decoded_time_s(cap, i, fps)
+            i += 1
+    finally:
+        cap.release()
+
+
 def list_videos(directory) -> list[Path]:
     d = Path(directory)
     if not d.is_dir():
@@ -183,3 +210,57 @@ def build_summary(rows: Sequence[dict], prompts: Sequence[str], fps: float) -> d
             entry['first_seen_s'] = min(t['first_seen_s'] for t in tr)
             entry['last_seen_s'] = max(t['last_seen_s'] for t in tr)
     return {'fps': fps, 'total_tracks': len(frames), 'labels': labels}
+
+
+# --------------------------------------------------------------------------- what produced a result
+
+def hf_hub_cache() -> Path:
+    """Where huggingface_hub keeps downloads, by its documented variables (no huggingface_hub import)."""
+    import os
+    if os.environ.get('HF_HUB_CACHE'):
+        return Path(os.environ['HF_HUB_CACHE'])
+    if os.environ.get('HF_HOME'):
+        return Path(os.environ['HF_HOME']) / 'hub'
+    return Path.home() / '.cache' / 'huggingface' / 'hub'
+
+
+def model_snapshot(model: str) -> str | None:
+    """The commit hash of a model's weights: from a local folder made by ``hf download --local-dir`` (its
+    .cache/huggingface/download/config.json.metadata), else the hub cache's refs/main. None when unknown."""
+    folder = Path(str(model))
+    if folder.is_dir():
+        meta = folder / '.cache' / 'huggingface' / 'download' / 'config.json.metadata'
+        try:
+            first = meta.read_text(encoding='utf-8').splitlines()[0].strip()
+        except (OSError, IndexError):
+            return None
+        return first or None
+    ref = hf_hub_cache() / f"models--{str(model).replace('/', '--')}" / 'refs' / 'main'
+    try:
+        return ref.read_text(encoding='utf-8').strip() or None
+    except OSError:
+        return None
+
+
+def model_snapshot_source(model: str) -> str:
+    """What :func:`model_snapshot` read, said next to it: it is the snapshot the name pointed to when the run
+    started, not proof of the files loaded (the loaded config's commit is recorded separately when known)."""
+    if Path(str(model)).is_dir():
+        return 'local folder download metadata (.cache/huggingface/download)'
+    return 'hub cache refs/main at run time'
+
+
+def loaded_commit(model) -> str | None:
+    """The commit hash transformers recorded on a loaded model's config, or None (local folders, tiny test models)."""
+    config = getattr(model, 'config', None)
+    value = getattr(config, '_commit_hash', None)
+    return str(value) if value else None
+
+
+def library_version(name: str) -> str | None:
+    """An installed package's version without importing it (transformers is heavy)."""
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None

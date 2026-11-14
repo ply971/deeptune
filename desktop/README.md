@@ -109,7 +109,11 @@ and screen-reader support remain limited by Dear PyGui.
   **More tracking options** under Find, track and count reaches every other `track.py` setting: a whole
   folder of videos, the detector model, each threshold (a value there replaces what the score threshold
   chose), NMS, frame limits, batch size, device, ByteTrack's match threshold and buffer, cross-prompt
-  merging and class-agnostic matching.
+  merging and class-agnostic matching. **More segmentation options** under Segment reaches every other
+  `segment.py` setting (the SAM 2 model, minimum area, most objects from words, the detector model and its
+  thresholds, the same-object IoU, device), and **More options for Ask** every other `ask.py` setting (the
+  fallback model, seconds within a pair, detail per frame pair, longest answer, GPU memory budget, 2B on the
+  CPU, device).
 - **Model Selection** - `select_model.py`: the dataset and search folder, the strategy (smart,
   exhaustive, random, bayes), the grid axes (backbones, architectures, poolings, train modes, learning
   rates, frame counts, augmentations), folds, metric, budgets and limits, every strategy's own settings and
@@ -229,8 +233,9 @@ pauses seen before.
 
 ## Analyse a video
 
-The **Analyse Video** page offers two actions on one video. Each result says which
-model produced it, and a trained clip classifier is never used for tracking.
+The **Analyse Video** page offers four actions on one video: Use my trained model, Find,
+track and count, Segment, and Ask. Each result says which model produced it, and a trained
+clip classifier is never used for tracking, segmenting or asking.
 
 **Use my trained model** runs a video run from the Run page's output folder through
 `infer.py`, with the settings that run recorded. You get:
@@ -273,12 +278,41 @@ The detectors are downloaded from Hugging Face on first use: Grounding DINO is a
 above the button gives the size and the folder, and the button reads "Download about
 0.7 GB, then track".
 
+**Segment** runs `segment.py`: SAM 2.1 follows the objects you mark on one frame forward
+to the end of the video. Mark an object in one of three ways:
+
+- tick **Pick points on the preview** and click the object in the preview (choose
+  **+ on the object** or **- not on it** first). A click pauses the video, adds the point in
+  video pixels to **Points** and sets **Prompt frame** to the frame shown; points of another
+  frame are dropped. **Points** can also be typed as `x,y,+; x,y,-`;
+- type a **Box** `x1,y1,x2,y2` in video pixels (points and a box together are one object);
+- type **Words** such as `dog, ball`: the detector chosen under **Detector for words** finds
+  them on the prompt frame and each box becomes one object.
+
+**Frames step** and **Max frames** shorten a long run, and a run of more than 1500 frames is
+announced before it starts. The result plays the segmentation overlay in the preview and lists
+each object with the frames where it is present, first and last seen and its mean area, plus
+the path of `mask_stats.csv`. Objects come only from the prompt frame; an object can drift to
+a look-alike, and masks can overlap. SAM 2.1 downloads about 0.18 GB on first use, and the
+button says so until it is cached.
+
+**Ask** runs `ask.py`: a local vision-language model (Qwen3.5, Apache-2.0) looks at a few
+frames and answers your question in words. Choose **Frames** (even numbers: the model reads
+frames in pairs), an optional window **From (s)** / **To (s)**, and the **Model** (automatic:
+Qwen3.5-2B on a GPU with Qwen3.5-0.8B if it does not fit, Qwen3.5-0.8B on the CPU). Before
+you ask, the card says how many frames the model will see and how far apart ("1 frame pair per
+0.6 s"), where each model comes from (the local folder under `DEEPTUNE_LOCAL_MODELS`, the cache,
+or a download), and points "how many" questions to Find, track and count. The answer is labelled
+**model output, not a measured result**, names the model and licence (and the fallback, if it
+answered), and shows the frames the model saw as one image with each frame's time. An answer cut
+off at the token limit is shown as "no final answer".
+
 Only one action runs at a time on this page, and Stop ends it and shows no result. The
 video and run cannot be changed while an action runs, and each result names its video. The
 page does not know about a training run on the Run page, so both can compete for the
 GPU; an out-of-memory failure says so. Output goes to
 `<run>/desktop-inference/<time>/` for a prediction and
-`<output folder>/analyse-video/<time>/` for tracking.
+`<output folder>/analyse-video/<time>/` for tracking, segmenting and asking.
 
 ## Development checks
 

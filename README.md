@@ -40,7 +40,7 @@ Prefer a graphical interface over the command line? Run:
 .venv\Scripts\python.exe desktop\app.py
 ```
 
-to pick a modality and dataset, choose a model and its hyperparameters, launch the run, and browse results, all without typing CLI flags. The desktop app includes saved settings, automatic full logs, bounded background previews, cancellation, and metrics CSV export. Every feature below is in the app too: each flag of `deeptune.py`, `infer.py`, `select_model.py`, `ensemble.py`, `extract_features.py`, `train_feature_head.py`, `analyse_embeddings.py` and `track.py` has a control (advanced ones in collapsible sections, starting at the CLI default), with pages for model selection, ensembles and feature probes, and a device choice. The **Evaluate & Benchmarks** page adds the video evaluators (localisation report, evaluation report and paired comparison, abstention fit) and the benchmark scripts (motion, timeline experiment, MOT17 public-detection and end-to-end tracking, cat detector training), again with a control for every flag. See [desktop/README.md](desktop/README.md) for details and repeatable video checks.
+to pick a modality and dataset, choose a model and its hyperparameters, launch the run, and browse results, all without typing CLI flags. The desktop app includes saved settings, automatic full logs, bounded background previews, cancellation, and metrics CSV export. Every feature below is in the app too: each flag of `deeptune.py`, `infer.py`, `select_model.py`, `ensemble.py`, `extract_features.py`, `train_feature_head.py`, `analyse_embeddings.py`, `track.py`, `segment.py` and `ask.py` has a control (advanced ones in collapsible sections, starting at the CLI default), with pages for model selection, ensembles and feature probes, and a device choice. The **Evaluate & Benchmarks** page adds the video evaluators (localisation report, evaluation report and paired comparison, abstention fit) and the benchmark scripts (motion, timeline experiment, MOT17 public-detection and end-to-end tracking, cat detector training), again with a control for every flag. See [desktop/README.md](desktop/README.md) for details and repeatable video checks.
 
 The installed commands are `deeptune` and `deeptune-desktop`. Run automated checks
 with `.venv\Scripts\python.exe -m pytest tests -q`, or everything at once (pip check,
@@ -995,6 +995,73 @@ hidden can still swap IDs, and an object gone for longer than
 deliberately does nothing (it cannot tell who is who), so counts in crowds are
 upper bounds. Check `overlay.mp4` before you trust a count.
 
+## Segment objects in a video (SAM 2.1)
+
+```bash
+# mark the object on frame 0 with a box (video pixels), or with points: x y 1 on it, x y 0 not on it
+python segment.py --video dog.mp4 --box 120 80 260 220 --out runs/segment --save_video
+python segment.py --video dog.mp4 --point 190 150 1 --point 40 40 0 --prompt_frame 30 --out runs/segment
+# or with words: a detector finds the objects on the prompt frame, each box becomes one object
+python segment.py --video park.mp4 --prompt dog --prompt ball --out runs/segment --every_n_frames 2
+```
+
+`segment.py` follows the objects you mark on one frame (`--prompt_frame`) forward to the end of the video
+(or `--max_frames`) with SAM 2.1 (`facebook/sam2.1-hiera-small`, Apache-2.0, about 0.18 GB) through the
+`transformers` streaming video session: frames are read one at a time and the session's per-frame memory
+is pruned. The aim is memory that stays flat on long videos: CPU tests with a tiny random SAM 2 show the
+pruned session state staying the same size and the masks unchanged, but the GPU check on the real model
+(`scripts/smoke_segment.py`) has not been run yet. Points and a box together form one object; words go
+through the same detectors as `track.py` (`--detector`, thresholds), overlapping boxes are merged
+(`--nms_iou`) and at most `--max_objects` become objects.
+
+Output in `<out>/<video stem>/`: `masks.npz` (run-length-encoded masks per object and frame, at the video's
+resolution), `mask_stats.csv` (frame, time, object, area, present), `summary.json` (per object: frames
+present, first and last seen, mean area; the most objects visible at once) and `segment_args.json` (the
+settings, the `transformers` version, the model snapshot the hub cache's refs/main (or the local folder's
+download record) named at run time, and the commit on the loaded model's config when transformers records
+one), plus `overlay.mp4` with `--save_video`. When words find nothing, SAM 2 is not loaded and the summary
+says "not run (no objects found)". Frame times are the decoder's own, so variable-frame-rate video keeps its
+real times.
+
+**Limits.** Objects come only from the prompt frame: SAM 2 does not find new objects later, an object can
+drift to a look-alike without notice, and masks can overlap. The count over time is the number of marked
+objects visible on a frame, not a count of objects in the scene. A frames step above 1 can lose an object
+that moves fast. `scripts/smoke_segment.py` checks the real model on the GPU (mask IoU with the prompt box,
+flat GPU memory between frames 30 and 150, the records).
+
+## Ask a question about a video (Qwen3.5)
+
+```bash
+python ask.py --video kitchen.mp4 --question "What is the person cooking?" --out runs/ask
+python ask.py --video match.mp4 --question "Which team scores?" --start_s 60 --end_s 90 --num_frames 24 --out runs/ask
+```
+
+`ask.py` shows a local vision-language model (Qwen3.5, Apache-2.0) `--num_frames` frames (default 16) and
+answers in words. **The answer is model output, not a measured result**: it can be wrong or invented, so the
+frames the model saw are saved with it. Frames are taken as pairs (the model fuses two frames into one
+temporal patch) at the midpoints of equal segments of the video or the `--start_s`/`--end_s` window, about
+`--pair_gap_s` apart; the processor is given their absolute frame indices and writes each pair's time into
+the prompt itself, so nothing is resampled. Decoding is greedy with thinking off; an answer cut off at
+`--max_new_tokens` is reported as "no final answer".
+
+The model is `Qwen3.5-2B` on a GPU and `Qwen3.5-0.8B` on the CPU (2B on the CPU needs
+`--allow_large_on_cpu`). A complete local folder under `DEEPTUNE_LOCAL_MODELS` (default
+`D:\DeepTuneBenchmarks\models`) is used when present, else the model downloads from Hugging Face (about
+4.6 GB / 1.8 GB). Weights load straight onto the device (`device_map`). On the CPU, available system RAM is
+checked against the float32 weights first. Before loading on a GPU, free GPU memory is checked and the process
+is capped to it; if the 2B
+model does not fit or runs out of memory, the 0.8B model answers and the result says so. A peak above
+`--max_gpu_gb` (default 5.5) is a warning; the answer is kept.
+
+Output in `<out>/<video stem>/`: `answer.json` (`"kind": "model_output"`, the label, question, answer, model,
+licence, the frames with their decoded times and the times the model was told, sampling density, the video
+grid and token counts (tokens per frame pair asked for and actually used), peak GPU memory, fallback, warnings), `frames/NN_tSSSS.SSs.jpg` and
+`frames/contact_sheet.jpg` (the evidence), and `ask_args.json`. For "how many" questions use `track.py`,
+which counts with a detector and a tracker; `ask.py` adds that pointer to such answers. A gap between the
+decoded frame times and index / fps (variable-frame-rate phone video) is reported. `scripts/smoke_ask.py`
+checks the real model (the prompt's timestamps, an answer that ended on end-of-sequence, a known answer on a
+synthetic clip, the records).
+
 ## Documentation
 
 DeepTune is being under active development and mainteneance with a user-friendly comprehensive documentation for easier usage. The documentation can be accessed [here](https://deeptune.readthedocs.io/en/latest/).
@@ -1005,6 +1072,8 @@ This software package was developed as part of work done at Medical Imaging Bioi
 Thanks to Xuchen for providing their parameter-efficient fine-tuned Swin implementation [SwinTransformerWithPEFT](https://github.com/XuchenGuo/SwinTransformerWithPEFT)
 
 Video tracking (`spatial/track.py`) re-implements ByteTrack (Zhang et al., "ByteTrack: Multi-Object Tracking by Associating Every Detection Box", ECCV 2022; reference code MIT) and BoT-SORT's camera-motion compensation and fused appearance cost (Aharon, Orfaig and Bobrovsky, "BoT-SORT: Robust Associations Multi-Pedestrian Tracking", arXiv:2206.14651, 2022; reference code MIT); the offline linking follows the tracklet-association idea of StrongSORT's AFLink (Du et al., IEEE TMM 2023) with hand-written gates. Detection uses D-FINE (Peng et al., ICLR 2025), Grounding DINO (Liu et al., ECCV 2024) and OWLv2 (Minderer et al., NeurIPS 2023) through Hugging Face `transformers` (Apache-2.0 checkpoints); appearance features use torchvision's ImageNet ResNet-18 (BSD-3-Clause). MOT17 (Milan et al., 2016) and TrackEval (Luiten et al., MIT) are used for evaluation only.
+
+Segmentation (`spatial/segment.py`) uses SAM 2.1 (Ravi et al., "SAM 2: Segment Anything in Images and Videos", 2024; `facebook/sam2.1-hiera-small`, Apache-2.0) through Hugging Face `transformers`. Ask (`spatial/ask.py`) uses Qwen3.5 (Qwen Team; `Qwen/Qwen3.5-2B` and `Qwen/Qwen3.5-0.8B`, Apache-2.0) through Hugging Face `transformers`.
 
 ## Citation
 

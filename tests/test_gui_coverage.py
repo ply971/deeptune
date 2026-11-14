@@ -55,6 +55,8 @@ def _parsers():
     import ensemble
     import extract_features
     import infer
+    import ask
+    import segment
     import select_model
     import track
     import train_feature_head
@@ -67,7 +69,9 @@ def _parsers():
     return {**g2, 'deeptune.py': deeptune.build_parser(), 'infer.py': infer.build_parser(), 'select_model.py': select_model.build_parser(),
             'ensemble.py': ensemble.build_parser(), 'extract_features.py': extract_features.build_parser(),
             'train_feature_head.py': train_feature_head.build_parser(), 'track.py': track.get_parser(),
-            'analyse_embeddings.py': analyse_embeddings.build_parser()}
+            'analyse_embeddings.py': analyse_embeddings.build_parser(),
+            'segment.py': segment.get_parser(),  # V1c: the Analyse page's Segment card
+            'ask.py': ask.get_parser()}  # V1d: the Analyse page's Ask card
 
 
 PARSERS = _parsers()
@@ -79,13 +83,14 @@ SPECS = {'deeptune.py': co.DEEPTUNE_OPTIONS, 'infer.py': co.INFER_OPTIONS, 'sele
          'abstention_fit.py': co.ABSTENTION_FIT_OPTIONS, 'run_motion_benchmark.py': co.MOTION_BENCHMARK_OPTIONS,
          'timeline_untrimmed.py': co.TIMELINE_EXPERIMENT_OPTIONS, 'benchmark_mot17_botsort.py': co.MOT17_BOTSORT_OPTIONS,
          'benchmark_mot17_e2e.py': co.MOT17_E2E_OPTIONS, 'train_cat_detector.py': co.CAT_DETECTOR_OPTIONS,
-         'study_grouper_leakage.py': co.GROUPER_STUDY_OPTIONS}
+         'study_grouper_leakage.py': co.GROUPER_STUDY_OPTIONS,
+         'segment.py': co.SEGMENT_OPTIONS, 'ask.py': co.ASK_OPTIONS}
 PAGE_PREFIXES = {'deeptune.py': 'dt', 'infer.py': 'infer', 'select_model.py': 'sel', 'ensemble.py': 'ens',
                  'extract_features.py': 'feat', 'train_feature_head.py': 'probe', 'track.py': 'track',
                  'analyse_embeddings.py': 'emb', 'localization_report.py': 'loc', 'report.py': 'evrep',
                  'abstention_fit.py': 'absfit', 'run_motion_benchmark.py': 'motion', 'timeline_untrimmed.py': 'tlx',
                  'benchmark_mot17_botsort.py': 'motpub', 'benchmark_mot17_e2e.py': 'mote2e', 'train_cat_detector.py': 'cat',
-                 'study_grouper_leakage.py': 'grp'}
+                 'study_grouper_leakage.py': 'grp', 'segment.py': 'seg', 'ask.py': 'ask'}
 TOOL = {'select_model.py': 'select_model', 'ensemble.py': 'ensemble', 'extract_features.py': 'extract_features',
         'train_feature_head.py': 'train_feature_head', 'analyse_embeddings.py': 'analyse_embeddings',
         'localization_report.py': 'localization_report', 'report.py': 'eval_report', 'abstention_fit.py': 'abstention_fit',
@@ -366,6 +371,53 @@ class Studio:
             active.handle.thread.join(timeout=10)
         return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_track_message'))
 
+    # --- segment.py: the Analyse page, Segment (V1c) ------------------------------------------------------------------
+    def press_segment(self, set_control=None):
+        from desktop import option_widgets as ow
+        page = self.analyse_page
+        page._active = None
+        self.dpg.set_value('outdir_input', str(self.tmp / 'out'))
+        self.dpg.set_value(page.VIDEO_INPUT, str(self.clip))
+        self.dpg.set_value('analyse_segment_points_input', '10,10,+')
+        self.dpg.set_value('analyse_segment_box_input', '')
+        self.dpg.set_value('analyse_segment_words_input', '')
+        self.dpg.set_value('analyse_segment_frame_input', 0)
+        self.dpg.set_value('analyse_segment_detector_combo', self.analyse.SEGMENT_DETECTORS[0][1])
+        self.dpg.set_value('analyse_segment_every_n_input', 1)
+        self.dpg.set_value('analyse_segment_max_frames_input', 0)
+        self.dpg.set_value('analyse_segment_save_video_checkbox', False)
+        ow.apply(co.SEGMENT_OPTIONS, page.SEGMENT_PREFIX, {})
+        if set_control is not None:
+            set_control()
+        self.captured.clear()
+        page.on_segment_clicked()
+        active, page._active = page._active, None
+        if active is not None:
+            active.handle.thread.join(timeout=10)
+        return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_segment_message'))
+
+    # --- ask.py: the Analyse page, Ask (V1d) --------------------------------------------------------------------------
+    def press_ask(self, set_control=None):
+        from desktop import option_widgets as ow
+        page = self.analyse_page
+        page._active = None
+        self.dpg.set_value('outdir_input', str(self.tmp / 'out'))
+        self.dpg.set_value(page.VIDEO_INPUT, str(self.clip))
+        self.dpg.set_value('analyse_ask_question_input', 'What is shown?')
+        self.dpg.set_value('analyse_ask_frames_input', 16)
+        self.dpg.set_value('analyse_ask_start_input', 0.0)
+        self.dpg.set_value('analyse_ask_end_input', 0.0)
+        self.dpg.set_value('analyse_ask_model_combo', self.analyse.ASK_MODELS[0][1])
+        ow.apply(co.ASK_OPTIONS, page.ASK_PREFIX, {})
+        if set_control is not None:
+            set_control()
+        self.captured.clear()
+        page.on_ask_clicked()
+        active, page._active = page._active, None
+        if active is not None:
+            active.handle.thread.join(timeout=10)
+        return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_ask_message'))
+
     # --- the tool pages ---------------------------------------------------------------------------------------------
     def tool_contexts(self, entry):
         t = self.tmp
@@ -459,6 +511,29 @@ def _field_bindings(studio):
             '--every_n_frames': (lambda: dpg.set_value('analyse_every_n_input', 3), 3),
             '--save_video': (None, True),  # the Analyse page always asks for the overlay video
         },
+        'segment.py': {  # V1c: the Segment card's own controls
+            '--video': (None, str(studio.clip)),
+            '--out': (None, lambda out: Path(out).parent == t / 'out' / 'analyse-video'),
+            '--point': (lambda: dpg.set_value('analyse_segment_points_input', '10,12,+; 30,20,-'),
+                        [[10.0, 12.0, 1.0], [30.0, 20.0, 0.0]]),
+            '--box': (lambda: dpg.set_value('analyse_segment_box_input', '5,5,40,30'), [5.0, 5.0, 40.0, 30.0]),
+            '--prompt': (lambda: dpg.set_value('analyse_segment_words_input', 'cat, dog'), ['cat', 'dog']),
+            '--prompt_frame': (lambda: dpg.set_value('analyse_segment_frame_input', 4), 4),
+            '--detector': (lambda: dpg.set_value('analyse_segment_detector_combo', 'OWLv2'), 'owlv2'),
+            '--every_n_frames': (lambda: dpg.set_value('analyse_segment_every_n_input', 2), 2),
+            '--max_frames': (lambda: dpg.set_value('analyse_segment_max_frames_input', 5), 5),
+            '--save_video': (lambda: dpg.set_value('analyse_segment_save_video_checkbox', True), True),
+        },
+        'ask.py': {  # V1d: the Ask card's own controls
+            '--video': (None, str(studio.clip)),
+            '--out': (None, lambda out: Path(out).parent == t / 'out' / 'analyse-video'),
+            '--question': (lambda: dpg.set_value('analyse_ask_question_input', '-is it  red?'), '-is it red?'),
+            '--num_frames': (lambda: dpg.set_value('analyse_ask_frames_input', 6), 6),
+            '--start_s': (lambda: dpg.set_value('analyse_ask_start_input', 0.2), 0.2),
+            '--end_s': (lambda: dpg.set_value('analyse_ask_end_input', 0.8), 0.8),
+            '--model': (lambda: dpg.set_value('analyse_ask_model_combo', studio.analyse.ask_model_label('Qwen3.5-0.8B')),
+                        'Qwen3.5-0.8B'),
+        },
     }
 
 
@@ -537,6 +612,14 @@ def check_flag(studio, entry, action) -> str:
     if entry == 'track.py':
         control, expected = binding if binding is not None else (set_control, expected)
         argv, why = studio.press_track(control)
+        return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
+    if entry == 'segment.py':
+        control, expected = binding if binding is not None else (set_control, expected)
+        argv, why = studio.press_segment(control)
+        return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
+    if entry == 'ask.py':
+        control, expected = binding if binding is not None else (set_control, expected)
+        argv, why = studio.press_ask(control)
         return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
     for context in studio.tool_contexts(entry):
         values = dict(context)
