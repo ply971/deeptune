@@ -11,12 +11,13 @@ Keep entries short and factual. This is the handoff between sessions.
 | 2 Motion / untrimmed / scene-bias benchmarks | merged (A3); fine-tuned single_frame and lossless checks done on the GPU (one seed) | full suite 506 passed, 3 skipped (CPU) | `5bf2588` |
 | + Param budget (A1), error estimate (A4), zero-shot detect+track (S1a) | merged with review fixes | see session log | `1e2e0ff`, `158ecdb`, `71dce3d` |
 | + Training basics (T1), Analyse Video (V1a) | merged with review fixes; GPU and real-video gate open | full suite 1191 passed, 5 skipped (CPU) | `8314d32`, `94c5ecd` |
-| + Analyse Video Segment (V1c) and Ask (V1d) | built on `video/V1cd-segment-ask`, not merged; GPU smoke runs and the full suite still to run | targeted files 317 passed (CPU) | `a00e540` |
+| + Analyse Video Segment (V1c) and Ask (V1d) | merged (via `video/merge-ME-SA`, review V-068/V-069); GPU gates pass (SAM 2.1 IoU 1.000 flat memory; Qwen3.5-2B and 0.8B fallback) | full suite 2644 passed, 5 skipped (CPU) | `6a38afd`, `2753411` |
+| + Embedding layer on every video learner, grouper study (supervisor) | merged; df-analyze export done, df-analyze on train/test files running 2026-11-15 | full suite 2644 passed, 5 skipped (CPU) | `9201c1c` |
 | 3 Temporal models | merged (B2); target reworded by the user; GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `569790b` |
-| 4 Timeline + CtxPL localisation + unsupervised | A + C built on `video/C1-timeline-analysis`, not merged; B (CtxPL) not started | full suite 2246 passed, 5 skipped (CPU) | `d947cab` |
+| 4 Timeline + CtxPL localisation + unsupervised | A + C merged (review V-061); timeline measured on the GPU (r3d_18 mAP@0.5 0.600, synthetic untrimmed task); B (CtxPL) not started, optional (user, 2026-11-13) | full suite 2361 passed, 5 skipped at merge (CPU) | `3552eca`, `8c12c9c` |
 | 5 Evaluation | merged (B3); 5-fold assurance report, `check.ps1`, GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `cb5d761` |
 | 6 Explainability & background reliance | not started | | |
-| 7 GUI | not started | | |
+| 7 GUI | mostly done through G1/G2: every CLI flag reachable from the app (coverage test), Evaluate & Benchmarks page, Analyse Video page | in the full suite | `1eff3ff`, `52d0325` |
 | 8 GPU experiments, CtxPL reproduction, report | not started | | |
 
 ## Session log
