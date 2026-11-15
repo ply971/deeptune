@@ -108,14 +108,14 @@ Keep entries short and factual. This is the handoff between sessions.
 
   - Selected model, test: group-bootstrap 95 % CI 90.6–93.9; top-5 98.8; macro-F1 92.0; ECE 0.039 (0.031 after a temperature of 1.16 fitted on val); Brier 0.117; NLL 0.32.
   - Mean confidence is 0.98 when right and 0.74 when wrong; 93 of the 291 errors were made with more than 0.9 confidence.
-  - Matched baseline: the r3d_18 probe on the same seed-0 grouped split scores 80.7 %. (83.6 % is the full r3d_18 pipeline, a different setup.)
-  - Exact McNemar against the best single head, V-JEPA 2 linear (89.0 %), on the same 3,783 clips: 233 vs 106 discordant clips, +3.4 points, p ≈ 4e-12 (optimistic: clips of one source video are not independent).
+  - Baseline on the same seed-0 grouped split: the r3d_18 probe scores 80.7 %. It matches the split only: it is an attentive probe trained for 10 epochs, while the winner uses linear heads trained for 20, and attentive heads lose 1-4 points to linear here (V-069). (83.6 % is the full r3d_18 pipeline, a different setup.)
+  - Exact McNemar against the strongest single head on test, V-JEPA 2 linear (89.0 %; the conservative comparison: on val the best single head is SigLIP linear, 93.7 val / 88.1 test, and the winner beats it 184 vs 23 discordant clips, +4.3 points), on the same 3,783 clips: 233 vs 106 discordant clips, +3.4 points, p ≈ 4e-12 (optimistic: clips of one source video are not independent).
   - Scope: split 1, one training seed, bf16 features. The interval covers test sampling, not the selection over 38 candidates. Possible overlap of UCF101 with the V-JEPA 2 or SigLIP pretraining data was not checked.
 - **Notes:**
-  - Val overstates test by about 4 points: 38 candidates were selected on one val split.
+  - Val overstates test by about 4 points. Part is selection over 38 candidates on one val split, but the single heads also overstate test by up to 5.6 points (SigLIP linear 93.7 -> 88.1), so a val/test actor shift explains part of it.
   - Linear heads beat attentive heads; the attentive probes look overfit at 20 epochs.
   - Weakest classes are CricketShot (47 %, mostly taken for CricketBowling), YoYo, LongJump and BalanceBeam.
-- **Splits 2 and 3 (same evening, same recipe: linear heads, ensemble chosen on each split's own grouped val, 36 candidates):** test 92.7 % (split 2) and 93.3 % (split 3), each beating both single heads (McNemar p < 1e-14). **3-split mean 92.8 %.** Recorded 2026-11-13 from `results/ucf101-accuracy-split{2,3}/final_report.json`.
+- **Splits 2 and 3 (same evening, same recipe: linear heads, ensemble chosen on each split's own grouped val, 36 candidates):** test 92.7 % (split 2) and 93.3 % (split 3), each beating both single heads (McNemar p < 1e-14). **3-split mean 92.8 %.** Recorded 2026-11-13 from `results/ucf101-accuracy-split{2,3}/final_report.json`. Caveats: split 1 chosen among 38 candidates, splits 2 and 3 among 36; training lists are about 10 % smaller because of the grouped val; frozen bf16 features, one seed, no interval on the mean; not comparable with published full-train 3-split numbers.
 - **V-JEPA 2 LoRA fine-tune** (`pipeline-finetune.ps1`): stopped at 37 % of epoch 1, no checkpoint.
 - **Next:** LoRA or full fine-tuning of V-JEPA 2 is the path to 95 % or more.
 
