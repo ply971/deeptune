@@ -40,6 +40,8 @@ def square_at(frame: int, width: int, frames: int) -> tuple[int, int, int, int]:
 def synthetic_clip(path: Path, frames: int = FRAMES, size=(320, 240), fps: float = 15.0) -> tuple[Path, tuple]:
     w, h = size
     out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
+    if not out.isOpened():
+        raise SystemExit(f'Could not write the synthetic clip {path}.')
     for f in range(frames):
         img = np.full((h, w, 3), 170, np.uint8)
         x1, y1, x2, y2 = square_at(f, w, frames)
@@ -74,6 +76,7 @@ def main(argv=None) -> int:
     from spatial.segment import DEFAULT_SAM_MODEL, Sam2Segmenter, read_masks
 
     out = Path(args.out or tempfile.mkdtemp(prefix='smoke_segment_'))
+    out.mkdir(parents=True, exist_ok=True)
     if args.video:
         if args.box is None:
             sys.exit('--video needs --box')

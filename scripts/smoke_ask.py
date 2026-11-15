@@ -48,6 +48,8 @@ def synthetic_clip(path: Path, seconds: float = 10.0, fps: float = 10.0, size=(3
     """A large square, red (BGR 0,0,230) before ``switch_s`` and blue (BGR 230,0,0) from it on, on white."""
     w, h = size
     out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
+    if not out.isOpened():
+        raise SystemExit(f'Could not write the synthetic clip {path}.')
     for f in range(int(seconds * fps)):
         img = np.full((h, w, 3), 255, np.uint8)
         x = 60 + (f % 20)  # a small drift, so frames differ
@@ -129,6 +131,7 @@ def main(argv=None) -> int:
     from spatial.detect import pick_device
 
     out = Path(args.out or tempfile.mkdtemp(prefix='smoke_ask_'))
+    out.mkdir(parents=True, exist_ok=True)
     if args.video:
         video, questions = Path(args.video), [(args.question, args.expect)]
     else:

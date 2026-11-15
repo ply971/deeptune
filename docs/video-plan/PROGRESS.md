@@ -21,6 +21,16 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-15 - merge-ME-SA review and overnight queue (Claude Code, user asleep)
+- Branch `video/merge-ME-SA` (worktree `.claude/wt/MI`) = embed-layers merge (with the V-066 fix round) + V1c/V1d. ML Critic **V-069** on the fix round: merge after fixes, wording only. Done in a92376b:
+  - reliability README: the error estimate understates because val chose the epoch and fitted it (not "new actors");
+  - the "not sure" check now reports the **group-weighted** error the rule guarantees, plus all 35 ways to calibrate on 3 of the 7 test actors (`D:\DeepTuneBenchmarks\results\ucf101-abstention-actors02`): no fitted rule exceeded its target on the check actors (worst: r3d 5 % -> 1.5 %, r3d 10 % -> 5.0 %, ensemble 5 % -> 2.6 %; 17, 0 and 5 of 35 fits refused); answer rate varies a lot by partition (ensemble at 5 %: 32-81 %);
+  - accuracy record: "strongest single head on test", the baseline matches the split only, val/test gap partly actor shift, 3-split mean caveats; R1.md command gets `--added_layers 1`.
+- **Full suite NOT complete, so not merged into `video-analysis`.** Chunked CPU run (`.artifacts/mi-suite/*-r2`): chunk 0 161 passed (earlier run), chunk 2 335 passed / 3 skipped, chunk 3 226 passed. Chunk 1: 614 passed, 2 skipped, 211 errors, all `FileNotFoundError` on the pytest temp folder `pytest-100`, which I deleted by mistake while freeing C: (2 GB free) - not code failures, but it must be rerun. Chunks 4-7 not run: Claude Code's low-memory guard stopped the run, and its notice says not to restart it unattended. Earlier attempt (00:58) crashed with an access violation in `test_vit` at 1.5 GB free RAM.
+- To finish: rerun chunks 1 and 4-7 (`.artifacts/mi-suite/list.N`, `-m "not seed_study"`, GPU hidden), then fast-forward `video-analysis` to `video/merge-ME-SA` and commit the board (V-066..V-069 entries are uncommitted in the main checkout's `.claude/board/REVIEWS.md`).
+- Overnight GPU queue `D:\DeepTuneBenchmarks\overnight-1115\run-night.ps1`, code pinned at a92376b (`.claude/wt/night`, detached), status in `night.log`. It runs the 11-13 approved queue (it never ran then) without its suite stage, plus the V1c/V1d smoke gate and the V-069 matched r3d_18 linear-probe baseline; LoRA capped at 7 h. Results: see the next entry.
+- Housekeeping: closed Chrome, Discord, the Xbox app and Copilot (user asked: close unnecessary apps); cleared old pytest temp folders and the pip cache (C: 2.1 -> 3.9 GB free).
+
 ### 2026-11-13 - V1c/V1d: ML Critic review V-068 fixes (Claude Code, builder)
 - V-068: merge after fixes, no blocker. All 11 items fixed on `video/V1cd-segment-ask` (74a1f91, 1d70fb4, 815a85a, e19b37d, 5888163):
   1. Ask fallback releases a model that ran out of memory only after leaving the except block (inside it the traceback keeps the model alive); a failed pre-check releases its answerer too. Test: weakref to a model held by the raising frame is dead at release and before the fallback's pre-check (the old order kept it alive, checked).
