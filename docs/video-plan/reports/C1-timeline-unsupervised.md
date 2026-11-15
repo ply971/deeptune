@@ -18,14 +18,28 @@ Branch `video/C1-timeline-analysis`, from `video-analysis` @ 2fd72a4. Built over
 
 ### Timeline on the synthetic untrimmed task
 
-**Not measured yet with a real model.** The planned run (`scripts/timeline_untrimmed.py --model r3d_18
---epochs 6`, 40 videos, on the GPU) was stopped by Claude Code at the start of training because the machine
-was critically low on memory (15 GB total; other programs held most of it). It was not restarted. The script
-now reuses only a finished run, so it can simply be run again:
+**Measured 2026-11-15 (GPU, r3d_18, 6 epochs, 40 videos, seed 0; 5 min in total):**
 
-    python scripts/timeline_untrimmed.py --out D:/DeepTuneBenchmarks/results/c1-timeline-untrimmed01 --model r3d_18 --epochs 6 --extra --num_workers 2
+    python scripts/timeline_untrimmed.py --out D:/DeepTuneBenchmarks/results/c1-timeline-untrimmed02 --model r3d_18 --epochs 6 --extra --num_workers 0
 
-What exists is a **pipeline check on the CPU** (8 videos, an untrained `dummy_video3d` trained for one epoch on
+10 held-out videos, 20 actions; window 1.6 s, stride 0.4 s, median over 3, min segment 0.8 s.
+
+| Method | mAP@0.3 | mAP@0.5 | mAP@0.7 | avg 0.1-0.7 | boundary error (s) | windows scored |
+|---|---|---|---|---|---|---|
+| trained r3d_18 | 0.677 | 0.600 | 0.393 | 0.603 | 0.27 | 556/556 |
+| same, `--skip_static 0.5` | 0.677 | 0.600 | 0.393 | 0.603 | 0.29 | 428/556 |
+| random control | 0.014 | 0.005 | 0.003 | 0.018 | 0.50 | 556/556 |
+| pixel oracle (majority class) | 0.142 | 0.142 | 0.142 | 0.142 | 0.17 | 556/556 |
+
+Unsupervised on the run's 270 test-clip embeddings: K-Means ARI 0.98, NMI 0.93, silhouette and elbow both k = 3
+(the true count). The embeddings come from a head trained on these labels, so this is not label-free discovery.
+
+Reading: the timeline is far above both controls, and skip-static scores 23 % fewer windows at the same mAP. One
+synthetic task, one seed, 10 test videos, no interval: a pipeline-level result, not a benchmark. The pixel oracle's
+smaller boundary error is over its few matched segments only (not checked further).
+(The 11-12 attempt, `untrimmed01`, was stopped by Claude Code for low memory and is superseded.)
+
+Before that, there was only a **pipeline check on the CPU** (8 videos, an untrained `dummy_video3d` trained for one epoch on
 218 windows, 2 held-out videos with 6 actions; window 1.6 s, stride 0.4 s, median 3, min segment 0.8 s). It shows
 the whole path works (training on time ranges, `infer.py --timeline`, scoring, skip-static, clustering); the
 numbers say nothing about how good a timeline can be:
