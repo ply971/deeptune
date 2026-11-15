@@ -344,7 +344,10 @@ class QwenAnswerer(Answerer):
         if free / 1024 ** 3 < need:
             return False, (f'{free / 1024 ** 3:.1f} GB of GPU memory is free and {self.model_id} needs about '
                            f'{need:.1f} GB')
-        torch.cuda.set_per_process_memory_fraction(min(0.95, 0.95 * free / total), device)
+        # set_per_process_memory_fraction needs a device index; a bare 'cuda' means the current device.
+        index = device.index if device.index is not None else (
+            torch.cuda.current_device() if torch.cuda.is_initialized() else 0)
+        torch.cuda.set_per_process_memory_fraction(min(0.95, 0.95 * free / total), index)
         torch.cuda.reset_peak_memory_stats(device)
         return True, ''
 

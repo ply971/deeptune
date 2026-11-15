@@ -508,6 +508,21 @@ def test_the_cuda_precheck_compares_free_memory_and_caps_the_process(monkeypatch
     assert calls['fraction'] == pytest.approx(0.95 * 7 / 8) and calls['reset']
 
 
+def test_the_cuda_precheck_gives_the_memory_cap_a_device_index(monkeypatch):
+    """torch.cuda.set_per_process_memory_fraction refuses a bare 'cuda' device (found by the GPU smoke run)."""
+    import torch
+    from torch.cuda._utils import _get_device_index
+    seen = []
+    monkeypatch.setattr(sask, 'weights_gb', lambda model: 1.0)
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda device: (7 * 1024 ** 3, 8 * 1024 ** 3))
+    monkeypatch.setattr(torch.cuda, 'current_device', lambda: 0)
+    monkeypatch.setattr(torch.cuda, 'set_per_process_memory_fraction', lambda f, d: seen.append(_get_device_index(d)))
+    monkeypatch.setattr(torch.cuda, 'reset_peak_memory_stats', lambda d: None)
+    assert sask.QwenAnswerer('Qwen/Qwen3.5-2B', 'cuda').precheck() == (True, '')
+    assert sask.QwenAnswerer('Qwen/Qwen3.5-2B', 'cuda:1').precheck() == (True, '')
+    assert seen == [0, 1]
+
+
 def test_loading_puts_the_weights_straight_on_the_device(monkeypatch):
     import transformers
     seen = {}
