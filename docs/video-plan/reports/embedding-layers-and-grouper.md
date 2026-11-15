@@ -79,9 +79,10 @@ What this shows:
   seeds (SD 4.3 vs 1.7 points). Part of that is that it holds out about 180 groups instead of about 950
   near-independent clips; part is the probe itself: test predictions agree on only 71–81 % of clips between seeds
   (V-066).
-- On the test set the random arm's model is slightly better: paired +1.7 points (per seed −1.2, +4.7, 0, +4.0, +0.9),
-  because the grouped split takes about 180 whole groups out of training. The grouper's main effect is on how
-  trustworthy the validation number is, at a small cost in training data.
+- On the test set the random arm's model scores +1.7 points higher, paired over the 5 seeds (per seed −1.2, +4.7, 0,
+  +4.0, +0.9; 5-seed t-interval about −1.5 to +4.9, so not significant). Both arms train on about the same number of
+  clips, but the grouped split takes about 180 whole groups out of training, so it covers fewer groups. The grouper's
+  main effect is on how trustworthy the validation number is, at a possible small cost in group coverage (V-069).
 
 These probe accuracies (about 78–80 %) are not comparable with the 83.6 % full-pipeline R3D-18 run. The setup here is different: cached features, the default probe head, and about 950
 development rows held out for validation.
