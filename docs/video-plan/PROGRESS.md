@@ -42,15 +42,23 @@ Keep entries short and factual. This is the handoff between sessions.
   - **E1 auto chapters** (`video/E1-chapters`, 107b7b6 = 726a485 + F3 merge): scene changes from colour histograms,
     placed on the exact frame, robust automatic threshold, thumbnails, summary sheet, optional labels from a timeline
     run; `chapters.py` CLI and an Analyse Video card. No model. After the F3 merge: chapters + analyse + explain +
-    coverage **299 passed**. Not reviewed yet.
+    coverage **299 passed**. Review **V-074** (merge after fixes, 5 must-fix + 2 should-fix), all done in f2fd8fa:
+    automatic threshold from the quieter half of the changes (1 s shots: all 14 cuts found, was 9), near misses
+    reported, `distances.csv`; far-apart samples halved before the exact-frame scan; nan refused; timeline matched by
+    file name with a warning; honest wording (colour-differing shots, synthetic tests only). New tests catch the old
+    threshold, no-halving and share-of-labelled-time mutants. Chapters + analyse + coverage **276 passed**.
+- **Integration branch `video/merge-useful`** (worktree `.claude/wt/MU`, 4d130ca) = video-analysis + F1 + F2 + E1 (which
+  contains F3 and F4), no conflicts. All feature test files (search, labelling, export, explain, chapters, GUI
+  coverage, analyse): **442 passed**. Full suite held until the LoRA run ends (about 2.5 GB free RAM; a parallel
+  suite risks the run); then fast-forward `video-analysis`.
 - Works on any video file, not only UCF101 (user's point): search, labelling, export and chapters need no trained
   classes; a classifier still only knows the classes it was trained on.
 - **df-analyze on train/test files stopped at its 4 h cap (03:29).** LightGBM tuning finished for all selections;
   it was tuning logistic regression when stopped. Plan: rerun without `lr` after the LoRA run.
 - LoRA (V-JEPA 2, linear head) is next in the evening chain (`overnight-1115/run-evening.ps1`), waiting for 3 GB free
   RAM (2.6 GB: the user's own apps are open; the chain starts anyway after 30 min).
-- **Next:** E1 review; full CPU suite per branch (basetemp on D:); merge F1 -> F2 -> F4 -> F3 -> E1 into
-  `video-analysis`; `scripts/smoke_search.py` and the UCF101 zero-shot eval on the GPU when it is free; df-analyze
+- **Next:** full CPU suite on `video/merge-useful` (basetemp on D:), then fast-forward `video-analysis`; P-124
+  (score chapters against PySceneDetect) if wanted; `scripts/smoke_search.py` and the UCF101 zero-shot eval on the GPU when it is free; df-analyze
   without lr; LoRA result into the accuracy record with the group bootstrap.
 - Notes for later: pooled-SigLIP cache mode for search (P-123 `--min_match_prob` too); F2 N2-N5; F4 codec choice,
   max_clips sampling, per-clip provenance; F3 Captum methods, deletion/insertion curves, other occlusion fills, and
