@@ -1150,18 +1150,27 @@ python infer.py --modality video --checkpoint runs/model/model_weights.pth --dat
 For the first `--explain_max` videos (default 3), `<out>/explanations/<n>_<name>/` gets:
 
 - `saliency_sheet.png` and `overlay.mp4`: a heatmap over each frame the model was given (the clip as the run's own
-  pipeline made it). This is **Grad-CAM** on the last convolution: 3D for r3d_18 / mc3_18 / r2plus1d_18, one map per
-  frame for 2D backbones run frame by frame. Transformer backbones, whose only convolution is a patch embedding, get
-  **gradient x input** instead. `explanation.json` says which method was used.
-- `temporal_importance.png`: how much the explained class's probability drops when each frame is replaced by a
-  mean-colour frame (temporal occlusion, `--explain_window` frames at a time).
-- With `--explain_sanity`: the randomised-weights check (Adebayo et al., 2018). The same method on a copy of the
-  model with every weight re-drawn must give a different map (Spearman rank correlation below 0.5). If it does not,
+  pipeline made it), for the **predicted** class. This is **Grad-CAM** on the output of the model's last spatial block,
+  found by a dry run (`layer4` of a ResNet or r3d_18, `features` of EfficientNet/ConvNeXt/DenseNet; never a LoRA
+  adapter or an attention-pooling convolution). Every backbone call is mapped to the frames it saw: one map per frame
+  for frame pooling, TSM, CNN+RNN and the temporal transformer, only the first and last frames for late fusion, only
+  the middle frame for single frame, and one map for the clip for early fusion. A 3D block's map has few time steps,
+  so for "when" read the curve below. Transformers (ViT, Swin, MViT, V-JEPA 2, VideoMAE, also frozen) and two-stream
+  models get **gradient x input** instead. A Grad-CAM map that is blank for the class falls back to it too.
+  `explanation.json` says which method was used, and whether this one clip alone gives the predicted class (a
+  prediction can average several clips and crops).
+- `temporal_importance.png`: how much the class's log-odds drop when each frame is replaced by a mean-colour frame
+  (temporal occlusion, `--explain_window` frames at a time). Log-odds are used because a probability stuck at 1.0
+  would hide which frames matter. When no frame moves the answer, it says so instead of naming one.
+- With `--explain_sanity`: the randomised-weights check (Adebayo et al., 2018). The same method on three copies of
+  the model with every weight re-drawn must give different maps. It fails when any |Spearman rank correlation| is 0.5
+  or more (a rule of thumb; the paper sets no cut-off), and is inconclusive when a map is blank. A failed check means
   the heatmap shows the picture, not what the model learned.
 
 `predictions.csv` gets an `explanation` column pointing to the folder. These maps show what the output depends on,
 not that it is right. One clip per video is explained, without `--test_crops` / `--test_clips`, so its probability
-can differ a little from an averaged prediction. In the app: the Test page's **Explain** section, or the
+can differ a little from an averaged prediction. A video
+that cannot be explained is skipped with a warning; the predictions are always written. In the app: the Test page's **Explain** section, or the
 **Also show where and when the model looked** box on Analyse Video, which shows the heatmaps and the curve and plays
 the heatmap video.
 

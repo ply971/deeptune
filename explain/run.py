@@ -9,9 +9,12 @@ probability can differ a little from a prediction made with --test_crops / --tes
 - ``frames_sheet.png`` - the same frames without it;
 - ``overlay.mp4`` - the overlaid frames as a short video;
 - ``temporal_importance.png`` and the numbers in ``explanation.json`` - the drop in the explained class's
-  probability when each frame is hidden (temporal occlusion);
-- ``explanation.json`` - method, layer, explained class and its probability, per-frame importance and saliency
-  mass, and with ``--explain_sanity`` the randomised-weights check.
+  log-odds when each frame is hidden (temporal occlusion; the probability drop is recorded too);
+- ``explanation.json`` - method, layer, the explained class (always the *predicted* class, also when the prediction
+  averaged several clips or crops; ``agrees_with_single_clip`` says whether this one clip alone gives it too), per-frame
+  importance and saliency mass, and with ``--explain_sanity`` the randomised-weights check (three draws).
+
+A video that cannot be explained is skipped with a warning; its prediction is kept.
 
 These show what the model's output depends on; they are not proof that the model is right.
 """
@@ -39,27 +42,38 @@ def load_model(checkpoint, model_version, num_classes, added_layers, embed_size,
     return model.to(device).eval()
 
 
-def clips_of(df: pd.DataFrame, model_version: str, num_frames: int, video_options):
-    """One clip per row, made exactly as predict_video makes them (without test-time clips or crops)."""
+def clip_dataset(df: pd.DataFrame, model_version: str, num_frames: int, video_options):
+    """One clip per row (``dataset[i][0]``), made exactly as predict_video makes them (without test-time clips or
+    crops)."""
     from dataclasses import replace
 
     from datasets.video_datasets import native_video_transform, open_video_dataset
     from inference.video import transformations  # the very transform the predictions used
     options = replace(video_options, test_clips=1) if hasattr(video_options, 'test_clips') else video_options
     data = df.drop(columns=['labels']) if 'labels' in df.columns else df
-    dataset = open_video_dataset(data, transform=transformations, num_frames=num_frames,
-                                 clip_transform=native_video_transform(model_version), options=options, num_clips=1)
+    return open_video_dataset(data, transform=transformations, num_frames=num_frames,
+                              clip_transform=native_video_transform(model_version), options=options, num_clips=1)
+
+
+def clips_of(df: pd.DataFrame, model_version: str, num_frames: int, video_options):
+    dataset = clip_dataset(df, model_version, num_frames, video_options)
     for i in range(len(dataset)):
         yield i, dataset[i][0]
 
 
 def explain_clip(model, clip: torch.Tensor, out_dir: Path, class_names: dict, window: int = 1, sanity: bool = False,
-                 title: str = '', device='cpu') -> dict:
+                 title: str = '', device='cpu', target: Optional[int] = None,
+                 prediction_confidence: Optional[float] = None) -> dict:
+    """Explain ``target`` (the predicted class; the clip's own top class when None) on one clip."""
     clip = clip.to(device).float()
     if clip.dim() == 5:  # [N, T, C, H, W] from a multi-clip dataset: the first clip
         clip = clip[0]
-    sal = vs.gradcam(model, clip)
-    importance, target, p0 = vs.temporal_occlusion(model, clip, sal.target, window)
+    with torch.no_grad():
+        single_top = int(model(clip.unsqueeze(0)).argmax(1)[0])
+    target = single_top if target is None else int(target)
+    sal = vs.gradcam(model, clip, target)
+    occ = vs.temporal_occlusion(model, clip, target, window)
+    importance = occ.importance
     out_dir.mkdir(parents=True, exist_ok=True)
     frames = render.display_frames(clip)
     T = len(frames)
@@ -70,14 +84,20 @@ def explain_clip(model, clip: torch.Tensor, out_dir: Path, class_names: dict, wi
     render.write_mp4(overlaid, out_dir / 'overlay.mp4', fps=4.0, repeat=2)
     name = class_names.get(target, str(target))
     render.importance_plot(importance, labels, out_dir / 'temporal_importance.png',
-                           f'{title}: hiding a frame lowers P({name}) by' if title else f'Hiding a frame lowers P({name}) by')
+                           f'{title}: hiding a frame lowers the log-odds of {name} by' if title
+                           else f'Hiding a frame lowers the log-odds of {name} by')
     record = {
         'kind': 'model_output', 'explained_class': name, 'explained_index': target,
-        'probability': round(p0, 4), 'method': sal.method, 'layer': sal.layer, 'notes': sal.notes,
-        'frames': T, 'temporal_occlusion': {'window_frames': max(1, min(window, T - 1)) if T > 1 else 1,
-                                            'fill': 'mean colour (0 after normalisation)',
+        'probability': round(occ.probability, 4), 'prediction_confidence': prediction_confidence,
+        'single_clip_class': class_names.get(single_top, str(single_top)),
+        'agrees_with_single_clip': single_top == target,
+        'method': sal.method, 'layer': sal.layer, 'notes': sal.notes,
+        'frames': T, 'temporal_occlusion': {'window_frames': occ.window, 'fill': 'mean colour (0 after normalisation)',
+                                            'unit': 'log-odds of the explained class',
                                             'drop_per_frame': [round(float(v), 4) for v in importance],
-                                            'most_important_frame': int(np.argmax(importance)) + 1},
+                                            'probability_drop_per_frame': [round(float(v), 4)
+                                                                           for v in occ.probability_drop],
+                                            'most_important_frame': occ.most_important_frame},
         'saliency_mass_per_frame': [round(float(v), 4) for v in
                                     (sal.saliency.sum(axis=(1, 2)) / max(sal.saliency.sum(), 1e-12))],
         'files': {'saliency_sheet': 'saliency_sheet.png', 'frames_sheet': 'frames_sheet.png',
@@ -101,16 +121,29 @@ def explain_predictions(df: pd.DataFrame, predictions: pd.DataFrame, out: Path, 
     names = {int(v): str(k) for k, v in (label_mapping or {}).items()}
     column = [''] * len(predictions)
     rows = df.head(max_videos).reset_index(drop=True)
-    for i, clip in clips_of(rows, model_version, num_frames, video_options):
+    predicted = predictions['predicted_class'].tolist() if 'predicted_class' in predictions else []
+    confidence = predictions['confidence'].tolist() if 'confidence' in predictions else []
+    dataset = clip_dataset(rows, model_version, num_frames, video_options)
+    for i in range(len(rows)):
         source = rows['videos'].iloc[i]
         stem = Path(source).stem if isinstance(source, (str, Path)) else f'clip{i}'
         folder = out / 'explanations' / f'{i + 1:03d}_{"".join(c if c.isalnum() or c in "-_." else "_" for c in stem)[:40]}'
-        record = explain_clip(model, clip, folder, names, window, sanity, title=stem, device=device)
+        try:  # one video that cannot be explained must not cost the predictions
+            clip = dataset[i][0]  # a video that cannot be decoded fails here, alone
+            record = explain_clip(model, clip, folder, names, window, sanity, title=stem, device=device,
+                                  target=int(predicted[i]) if i < len(predicted) else None,
+                                  prediction_confidence=float(confidence[i]) if i < len(confidence) else None)
+        except Exception as exc:  # noqa: BLE001 - reported, the prediction stays
+            log(f'WARNING: could not explain {stem}: {type(exc).__name__}: {exc}')
+            continue
         column[i] = str(folder.relative_to(out)).replace('\\', '/')
+        frame = record['temporal_occlusion']['most_important_frame']
+        sanity_text = ''
+        if sanity:
+            check = record['sanity_check']
+            sanity_text = f"; sanity check {check['status'].upper()} (max |rank correlation| {check['rank_correlation']})"
         log(f'Explained {stem}: {record["explained_class"]} ({record["probability"]:.2f}) by {record["method"]}; '
-            f'most important frame {record["temporal_occlusion"]["most_important_frame"]}'
-            + (f'; sanity check {"passed" if record["sanity_check"]["passed"] else "FAILED"} '
-               f'(rank correlation {record["sanity_check"]["rank_correlation"]})' if sanity else ''))
+            + (f'most important frame {frame}' if frame else 'no single frame stands out') + sanity_text)
     predictions = predictions.copy()
     predictions['explanation'] = column[:len(predictions)]
     return predictions

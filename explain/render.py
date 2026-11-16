@@ -53,7 +53,7 @@ def contact_sheet(frames: np.ndarray, columns: int = 8, tile: int = 160, labels:
 
 
 def importance_plot(values: np.ndarray, labels: Sequence[str], path, title: str) -> Path:
-    """A bar per frame: how much the target's probability drops when that frame is hidden."""
+    """A bar per frame: how much the target's log-odds drop when that frame is hidden."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -62,7 +62,7 @@ def importance_plot(values: np.ndarray, labels: Sequence[str], path, title: str)
     ax.bar(np.arange(len(values)), values, color=colours)
     ax.set_xticks(np.arange(len(values)), [str(x) for x in labels], fontsize=7)
     ax.set_xlabel('sampled frame (as the model got them)', fontsize=8)
-    ax.set_ylabel('drop in probability', fontsize=8)
+    ax.set_ylabel('drop in log-odds', fontsize=8)
     ax.axhline(0, color='black', linewidth=0.6)
     ax.set_title(title, fontsize=9)
     fig.tight_layout()

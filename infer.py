@@ -376,11 +376,14 @@ def main(argv: list[str] | None = None) -> int:
             from explain.run import explain_predictions
             from options import DEVICE
             attrs = dict(predictions.attrs)
-            predictions = explain_predictions(
-                df, predictions, args.out, args.checkpoint, args.model_version, args.num_classes, args.added_layers,
-                args.embed_size, args.freeze_backbone, args.mode, args.use_peft, args.num_frames, args.pooling,
-                label_mapping, video_options_from_args(args), lora_rank=args.lora_rank, max_videos=args.explain_max,
-                window=args.explain_window, sanity=args.explain_sanity, device=DEVICE)
+            try:  # explaining is extra: if it cannot run, the predictions are still written
+                predictions = explain_predictions(
+                    df, predictions, args.out, args.checkpoint, args.model_version, args.num_classes, args.added_layers,
+                    args.embed_size, args.freeze_backbone, args.mode, args.use_peft, args.num_frames, args.pooling,
+                    label_mapping, video_options_from_args(args), lora_rank=args.lora_rank, max_videos=args.explain_max,
+                    window=args.explain_window, sanity=args.explain_sanity, device=DEVICE)
+            except Exception as exc:  # noqa: BLE001 - reported, the predictions stay
+                print(f'WARNING: --explain could not run ({type(exc).__name__}: {exc}); predictions are written without it.')
             predictions.attrs.update(attrs)
     elif args.modality == 'text':
         from inference.text import predict_text

@@ -281,7 +281,7 @@ plays the video from there, and shows a summary sheet with one thumbnail per cha
 needed. Give it a timeline run of the same video to name each chapter by what your model saw.
 
 Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
-over each frame the model saw (Grad-CAM, or gradient x input for transformer backbones), a curve of how much the
+over each frame the model saw (Grad-CAM, or gradient x input for transformer and two-stream models), a curve of how much the
 answer drops when each frame is hidden, and a check against a randomly re-initialised copy of the model. A failed
 check is shown as a warning. **Play heatmap video** plays the heatmap frames in the page's player.
 
