@@ -163,6 +163,20 @@ and screen-reader support remain limited by Dear PyGui.
   moment with its time, score and (for a description) the model's approximate match probability, and **Show in Analyse Video** opens the moment in that page's
   preview. *3. Label videos without training*: each video gets the given class names ranked. Results are model
   output, not checked.
+- **Label Videos** (F2) - make your own training data. *1. Project and videos*: a project file (JSON; every change
+  is saved to it at once) and the videos to label. *2. Watch and mark*: play, step a second back or forward, press
+  **Mark start** and **Mark end** at the player's time, pick or make a label and **Add segment**; **Go** on a
+  segment jumps to it and loads it for **Save changes**. Segments of one video may not overlap, may not start
+  before 0 or end after the video; a refusal says why. *3. Let a model propose*: import a timeline run (Test page,
+  `--timeline`; minimum score, labels to skip such as Background) or a search's moments (Search Videos, with the
+  label they should get). Proposals are model output: each waits for **Accept**, a change or **Delete**, and only
+  accepted segments are exported. Per video: **Hold out for evaluation** (ground truth only, never trained on)
+  and a **group** (videos of one recording session together; blank: the video alone). *4. Export*:
+  `training_list.csv` (`videos, labels, start_sec, end_sec, group`, held-out videos left out; the message shows
+  the `deeptune.py ... --raw-data` command) and `ground_truth.csv` (`video-id, t-start, t-end, label, video`: the
+  held-out videos when there are any, matched by path in `infer.py --timeline --ground_truth`), with warnings when
+  a label is in fewer than three videos, when nothing is held out, or when two videos share a name. A failed save
+  is shown on every message until a save works.
 
 The sidebar's **Device** applies to every run started from the app: `auto` (the GPU when there is one),
 `cpu` (hides the GPU from the run with `CUDA_VISIBLE_DEVICES=-1`), or `cuda:N`. Every log starts with the device
