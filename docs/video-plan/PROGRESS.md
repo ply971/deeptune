@@ -22,6 +22,40 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-16 - useful features F1-F4 + E1 chapters, reviews and fix rounds (Claude Code, user asleep)
+- User asked for features "people will actually need", then "build all of them ... do everything". One branch each,
+  worktrees under `.claude/wt/`, each through plan -> tests -> ML Critic -> fixes. Not merged into `video-analysis` yet:
+  waiting on the full CPU suite per branch, which needs RAM (the overnight GPU chain runs alongside).
+  - **F1 text search + zero-shot labels** (`video/F1-text-search`, e4f01e3): V-070 merge after fixes, all done. The
+    SigLIP feature-cache import was removed rather than kept wrong (it cached the patch-token mean).
+  - **F2 in-app labelling** (`video/F2-labelling`, 28be712): V-071 merge after fixes, (1)-(8) and N1 done; N2-N5 open.
+  - **F4 batch export of events and clips** (`video/F4-batch-export`, a0ae3b3): V-072 re-check confirms all 5 fixes
+    (frame-exact cuts on variable-frame-rate video, used folder refused unless `--overwrite`, every video in the
+    summary, safe label folders).
+  - **F3 explain a prediction** (`video/F3-explain`, 990206a, includes F4): Grad-CAM / gradient x input, temporal
+    occlusion, randomised-weights sanity check; `infer.py --explain`, Test page, Analyse Video checkbox. V-073: 7
+    must-fix items, all fixed in 990206a (layer chosen by a dry run, never LoRA/attention/grouped; backbone calls
+    mapped to the frames they saw; frozen V-JEPA/VideoMAE explained; explained class = predicted class; log-odds
+    occlusion with "no frame stands out"; 3-seed two-sided sanity check with "inconclusive"; explain failures keep
+    predictions.csv). New test on a target + distractor task rejects time-reversed, frame-shuffled and intensity maps
+    (checked by running them). Tests: explain + analyse + GUI coverage + hub e2e **286 passed**.
+  - **E1 auto chapters** (`video/E1-chapters`, 107b7b6 = 726a485 + F3 merge): scene changes from colour histograms,
+    placed on the exact frame, robust automatic threshold, thumbnails, summary sheet, optional labels from a timeline
+    run; `chapters.py` CLI and an Analyse Video card. No model. After the F3 merge: chapters + analyse + explain +
+    coverage **299 passed**. Not reviewed yet.
+- Works on any video file, not only UCF101 (user's point): search, labelling, export and chapters need no trained
+  classes; a classifier still only knows the classes it was trained on.
+- **df-analyze on train/test files stopped at its 4 h cap (03:29).** LightGBM tuning finished for all selections;
+  it was tuning logistic regression when stopped. Plan: rerun without `lr` after the LoRA run.
+- LoRA (V-JEPA 2, linear head) is next in the evening chain (`overnight-1115/run-evening.ps1`), waiting for 3 GB free
+  RAM (2.6 GB: the user's own apps are open; the chain starts anyway after 30 min).
+- **Next:** E1 review; full CPU suite per branch (basetemp on D:); merge F1 -> F2 -> F4 -> F3 -> E1 into
+  `video-analysis`; `scripts/smoke_search.py` and the UCF101 zero-shot eval on the GPU when it is free; df-analyze
+  without lr; LoRA result into the accuracy record with the group bootstrap.
+- Notes for later: pooled-SigLIP cache mode for search (P-123 `--min_match_prob` too); F2 N2-N5; F4 codec choice,
+  max_clips sampling, per-clip provenance; F3 Captum methods, deletion/insertion curves, other occlusion fills, and
+  speed (about 7.6 s per video on CPU).
+
 ### 2026-11-15 - merge-ME-SA review and overnight queue (Claude Code, user asleep)
 - Branch `video/merge-ME-SA` (worktree `.claude/wt/MI`) = embed-layers merge (with the V-066 fix round) + V1c/V1d. ML Critic **V-069** on the fix round: merge after fixes, wording only. Done in a92376b:
   - reliability README: the error estimate understates because val chose the epoch and fitted it (not "new actors");
