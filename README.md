@@ -1062,6 +1062,39 @@ decoded frame times and index / fps (variable-frame-rate phone video) is reporte
 checks the real model (the prompt's timestamps, an answer that ended on end-of-sequence, a known answer on a
 synthetic clip, the records).
 
+## Search your videos by text or by example (SigLIP)
+
+```bash
+python search_videos.py --index runs/my-index --add D:/videos --recursive          # build or update the index
+python search_videos.py --index runs/my-index --text "a dog catching a frisbee" --out runs/search
+python search_videos.py --index runs/my-index --image example.jpg --out runs/search
+python search_videos.py --index runs/my-index --video other.mp4 --at_sec 12.5 --out runs/search
+python search_videos.py --index runs/my-index --classes "cooking,cycling,swimming" --out runs/labels  # zero-shot
+```
+
+No training. The index holds SigLIP image embeddings (`google/siglip-so400m-patch14-384`, Apache-2.0) of one
+frame per second (`--sample_fps`) of every video. Rebuilding embeds only new or changed files (size and
+modification time) and drops deleted ones; a file that cannot be read is recorded and the rest go on. A
+DeepTune SigLIP feature cache (`extract_features.py --model_version siglip`) can be added with
+`--from_feature_cache` without decoding any video: images are prepared exactly as the frame backbone prepares
+them, so both hold the same embeddings (tested).
+
+A text query is embedded with SigLIP's text tower (padded to its 64 tokens) and compared with every indexed
+frame; an example image or a frame of another video is embedded with the image tower. Samples are smoothed
+(`--smooth`, a running median) and grouped into moments (start, end, best frame; hits closer than
+`--max_gap_sec` join). The cut is relative to the query over the whole index: a sample counts when it is at least
+`median + strictness x (best - median)` (`--strictness`, default 0.5), so the closest frames are listed even
+when nothing really matches. `score` is the cosine similarity; for text, `match_prob` is SigLIP's own sigmoid
+probability that the frame fits the description, which says how good the match is in absolute terms.
+Zero-shot labels compare each video's mean frame embedding with prompts made from the class names
+(`ApplyEyeMakeup` -> "apply eye makeup", averaged over `--templates`); `share` compares the given classes with
+each other (it sums to 1), `match_prob` is SigLIP's probability for the best one.
+
+Output in `--out`: `search_results.csv` / `.json` (`"kind": "model_output"`, the query, the model and its
+revision, each moment) and `thumbnails/`, or `labels.csv` / `.json`; and `search_args.json`. The weights load
+from a local folder or the Hugging Face cache and are not downloaded without `--allow_download` (about 3.5 GB).
+The app's **Search Videos** page drives all of it.
+
 ## Documentation
 
 DeepTune is being under active development and mainteneance with a user-friendly comprehensive documentation for easier usage. The documentation can be accessed [here](https://deeptune.readthedocs.io/en/latest/).
