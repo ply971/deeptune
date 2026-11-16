@@ -273,3 +273,23 @@ def test_motion_curve_is_low_while_static_and_high_while_moving(tmp_path):
 def test_iter_frames_streams_every_frame_downscaled(clips):
     frames = list(VideoReader(clips['mpeg4']).iter_frames(width=16, gray=True))
     assert len(frames) == 30 and frames[0].shape == (16, 16)
+
+
+
+def test_a_frame_lost_inside_the_video_raises_unless_clamped_then_takes_the_nearest(clips, monkeypatch):
+    """UCF101 v_Basketball_g16_c01.avi: the header says 528 frames, a straight decode gives 482, and a seek recovers
+    some later frames but not all, so frame 490 can be missing while 491-525 decode. That stopped a LoRA run."""
+    reader = VideoReader(clips['mpeg4'], backend='pyav')
+    real_read = reader._impl.read
+
+    def lose_some(targets):
+        return {i: f for i, f in real_read(targets).items() if i not in (0, 12)}  # a corrupt packet: frames 0 and 12
+    monkeypatch.setattr(reader._impl, 'read', lose_some)
+    with pytest.raises(IndexError, match='out of range'):
+        reader.get_frames([10, 12, 14])
+    frames = reader.get_frames([10, 12, 14, 12], clamp_to_end=True)
+    assert [decode_frame_index(f) for f in frames] == [10, 10, 14, 10]  # the nearest decoded frame before it
+    frames = reader.get_frames([0, 3], clamp_to_end=True)
+    assert [decode_frame_index(f) for f in frames] == [3, 3]  # none before: the nearest after
+    frames = reader.get_frames([11, 12, 30], clamp_to_end=True)
+    assert [decode_frame_index(f) for f in frames] == [11, 11, 29]  # and past the end still repeats the last

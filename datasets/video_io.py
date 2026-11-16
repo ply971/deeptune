@@ -265,8 +265,11 @@ class VideoReader:
     def get_frames(self, indices: Sequence[int], clamp_to_end: bool = False) -> np.ndarray:
         """uint8 ``[T, H, W, 3]`` RGB frames at `indices` (any order, repeats allowed).
 
-        Indices past the last decodable frame raise ``IndexError`` unless
-        `clamp_to_end` is set; then they repeat the last frame (logged).
+        Indices that cannot be decoded raise ``IndexError`` unless `clamp_to_end`
+        is set; then frames past the last decodable one repeat it, and frames lost
+        inside the video (a corrupt packet: a file whose header promises more
+        frames than decode, e.g. UCF101 v_Basketball_g16_c01.avi) take the nearest
+        decoded frame before them, else after them (both logged).
         Frames whose resolution changes mid-stream are resized to the size of
         the first returned frame (logged).
         """
@@ -285,16 +288,25 @@ class VideoReader:
             raise VideoDecodeError(f'{describe_source(self.source)} contains no decodable frames.')
         last = max(decoded)
         missing = [int(t) for t in targets if int(t) not in decoded]
+        substitute = {}
         if missing:
-            inside = [t for t in missing if t < last]
-            if inside or not clamp_to_end:
+            if not clamp_to_end:
                 raise IndexError(f'{describe_source(self.source)}: frame(s) {missing[:5]} out of range '
                                  f'({len(decoded)} of the requested frames decoded, last index {last}).')
-            LOGGER.warning('%s: only %d frames are decodable; repeating the last frame for %d requested index(es).',
-                           describe_source(self.source), last + 1, len(missing))
+            inside = [t for t in missing if t < last]
+            if inside:
+                have = np.array(sorted(decoded))
+                for t in inside:
+                    before = have[have < t]
+                    substitute[t] = int(before[-1]) if len(before) else int(have[have > t][0])
+                LOGGER.warning('%s: frame(s) %s could not be decoded (corrupt data); using the nearest decoded frame.',
+                               describe_source(self.source), inside[:5])
+            if len(inside) < len(missing):
+                LOGGER.warning('%s: only %d frames are decodable; repeating the last frame for %d requested '
+                               'index(es).', describe_source(self.source), last + 1, len(missing) - len(inside))
         out, base_shape = [], None
         for index in wanted:
-            frame = decoded.get(int(index), decoded[last])
+            frame = decoded.get(int(index), decoded[substitute.get(int(index), last)])
             if meta.rotation:
                 frame = _rotate(frame, meta.rotation)
             if base_shape is None:
