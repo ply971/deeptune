@@ -1098,6 +1098,16 @@ revision, each moment) and `thumbnails/`, or `labels.csv` / `.json`; and `search
 from a local folder or the Hugging Face cache and are not downloaded without `--allow_download` (about 3.5 GB).
 The app's **Search Videos** page drives all of it.
 
+## Label your own videos (desktop app)
+
+The app's **Label Videos** page turns your videos into training data: mark time ranges with labels while
+watching, or import a model's timeline segments or a search's moments as proposals and accept, correct or
+delete each one. The project is a JSON file (`analysis/labelling.py`, usable from Python too). Export writes a
+training list with segment-level labels and one group per video (`deeptune.py --modality video --df
+training_list.csv`; clips cut from one video never land in two splits) and ground truth for
+`evaluators/video/localization_report.py` and `infer.py --timeline --ground_truth`. Only segments you confirmed
+are exported.
+
 ## Documentation
 
 DeepTune is being under active development and mainteneance with a user-friendly comprehensive documentation for easier usage. The documentation can be accessed [here](https://deeptune.readthedocs.io/en/latest/).

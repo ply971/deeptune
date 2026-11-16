@@ -93,6 +93,7 @@ import dearpygui.dearpygui as dpg
 import pandas as pd
 
 from desktop import analyse_page
+from desktop import label_page
 from desktop import cli_options as co
 from desktop import config as gc
 from desktop import option_widgets as ow
@@ -140,6 +141,7 @@ NAV_ITEMS = [
     ("features", "10   Features & Probes"),
     ("evaluate", "11   Evaluate & Benchmarks"),
     ("search", "12   Search Videos"),
+    ("label", "13   Label Videos"),
 ]
 DT = 'dt'  # widget-tag prefix of the deeptune.py options on the Model page (desktop/cli_options.DEEPTUNE_OPTIONS)
 INFER = 'infer'  # ... and of the infer.py options on the Test page (INFER_OPTIONS)
@@ -298,6 +300,7 @@ def on_nav_selected(sender: ItemId = 0, app_data: Any = None, user_data: str = "
     if user_data != 'dataset' and _video_player is not None:
         _video_player.pause()
     analyse_page.on_page_changed(user_data)
+    label_page.on_page_changed(user_data)
     for key, _ in NAV_ITEMS:
         dpg.set_value(f"nav_{key}", key == user_data)
         dpg.configure_item(f"page_{key}", show=key == user_data)
@@ -1975,6 +1978,7 @@ def build_ui() -> None:
                     palette=_palette())
                 analyse_page.build(shell)
                 tool_pages.build(shell)
+                label_page.build(shell)
     dpg.bind_item_theme('workspace_content', _THEMES['workspace'])
     dpg.bind_item_theme('preview_container', _THEMES['media'])
     dpg.bind_item_theme('video_play_button', _THEMES['run_button'])
@@ -2018,6 +2022,7 @@ def run_gui(initial_page: str = 'overview', initial_video: Path | None = None) -
             poll_infer_run_state()
             analyse_page.poll()
             tool_pages.poll()
+            label_page.poll()
             poll_preview()
             poll_video_playback()
             dpg.render_dearpygui_frame()
@@ -2032,6 +2037,7 @@ def run_gui(initial_page: str = 'overview', initial_video: Path | None = None) -
             _current_infer_run.close()
         analyse_page.shutdown()
         tool_pages.shutdown()
+        label_page.shutdown()
         stop_video_playback(timeout=2)
         dpg.destroy_context()
 
