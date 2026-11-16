@@ -273,3 +273,7 @@
 - Risk: the threshold choice; paired intervals are already optimistic after selection (search.py:729). Keep it opt-in at first (--tie_rule first|cheapest_within_se).
 - Fits depth-first: yes. It deepens R3 and adds no new area.
 - Status: open
+
+### P-123 · ML Critic · 2026-11-16 · F1 follow-ups (cost S, no new dependencies)
+- Eval: mean-embedding retrieval next to max-over-samples, group-bootstrap CIs for top-5 and mAP, WebLI overlap note. (Done in the F1 fix round.)
+- Search: optional absolute `--min_match_prob` floor for text queries, so "nothing matches" can return nothing and results stop depending on unrelated videos.
