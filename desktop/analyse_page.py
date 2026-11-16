@@ -42,6 +42,7 @@ VIDEO_DIALOG = 'file_dialog_analyse_video'
 PREDICT, TRACK, SEGMENT, ASK = 'predict', 'track', 'segment', 'ask'
 ACTIONS = (PREDICT, TRACK, SEGMENT, ASK)  # each has analyse_<name>_button / _stop_button / _message
 SHEET_TEXTURE = 'analyse_ask_sheet_texture'  # the frames the model saw, one contact-sheet image
+EXPLAIN_TEXTURES = ('analyse_explain_sheet_texture', 'analyse_explain_curve_texture')  # F3: heatmaps, importance curve
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,8 @@ _texture_size: Optional[tuple[int, int]] = None
 _original: Optional[Path] = None
 _overlay: Optional[Path] = None
 _showing_overlay = False
-_overlay_kind = 'tracker'  # whose overlay _overlay is: 'tracker' or 'segmentation'
+_overlay_kind = 'tracker'  # whose overlay _overlay is: 'tracker', 'segmentation' or 'heatmap'
+_explanation: Optional[analyse.ExplanationView] = None
 
 
 def _colors() -> Palette:
@@ -407,8 +409,13 @@ def on_predict_clicked(sender: Any = 0, app_data: Any = None) -> None:
     _buffer.clear()
     dpg.set_value('analyse_log_box', '')
     try:
+        explain = bool(dpg.get_value('analyse_explain_checkbox'))
+        if explain and (gc.checkpoint_arguments(_selected_run).get('mode') or 'cls') != 'cls':
+            raise ValueError('"Also show where the model looked" is for classification runs.')
         out_dir = analyse.timestamped_folder(_selected_run.run_dir / 'desktop-inference')
         cfg = gc.infer_config_from_run(_selected_run, data=video, out=out_dir)
+        if explain:
+            cfg.options = {**(cfg.options or {}), **analyse.EXPLAIN_OPTIONS}
         handle = start_infer_run(cfg)
     except Exception as exc:
         _message(PREDICT, str(exc), _colors().error)
@@ -519,6 +526,9 @@ def _finish_prediction(active: _Running) -> None:
     _message(PREDICT, 'Complete.', _colors().success)
     _shell.set_status('Prediction complete', _colors().success)
     _render_prediction(view)
+    explanation = analyse.read_explanation(active.out_dir)
+    if explanation is not None:
+        _render_explanation(explanation)
 
 
 def _finish_tracking(active: _Running) -> None:
@@ -891,7 +901,8 @@ def shutdown() -> None:
 
 def _forget_state() -> None:
     global _choices, _selected_run, _prediction, _tracking, _segmentation, _asking, _last_out_dir, _overlay_kind
-    global _player, _texture_size, _original, _overlay, _showing_overlay
+    global _player, _texture_size, _original, _overlay, _showing_overlay, _explanation
+    _explanation = None
     _choices = analyse.RunChoices()
     _selected_run = _prediction = _tracking = _segmentation = _asking = _last_out_dir = None
     _overlay_kind = 'tracker'
@@ -905,10 +916,19 @@ def _forget_state() -> None:
 # ---------------------------------------------------------------------------
 
 def _clear_prediction() -> None:
-    global _prediction
-    _prediction = None
+    global _prediction, _explanation, _overlay
+    _prediction = _explanation = None
+    if _overlay_kind == 'heatmap':
+        _overlay = None
+        if _showing_overlay and _original is not None:
+            _play(_original, overlay=False)
+        elif dpg.does_item_exist('analyse_show_overlay_button'):
+            _set_overlay_buttons()
     if dpg.does_item_exist('analyse_predict_results'):
         dpg.delete_item('analyse_predict_results', children_only=True)
+    for tag in EXPLAIN_TEXTURES:
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
     _message(PREDICT, '', _colors().muted)
 
 
@@ -1022,6 +1042,49 @@ def _render_segmentation(results: analyse.SegmentResults) -> None:
     for caveat in results.caveats:  # the frames-step caveat is a warning, the rest are standing limits
         dpg.add_text(caveat, parent=parent, wrap=0,
                      color=_colors().warning if caveat.startswith('A frames step') else _colors().muted)
+
+
+def _add_picture(path: Path, texture: str, parent: str, tag: str, max_width: int = 820) -> bool:
+    try:
+        width, height, _, data = dpg.load_image(str(path))
+    except Exception:  # noqa: BLE001 - an unreadable image is reported, not a crash
+        return False
+    if data is None or not width or not height:
+        return False
+    if dpg.does_item_exist(texture):
+        dpg.delete_item(texture)
+    dpg.add_static_texture(width, height, data, tag=texture, parent='preview_textures')
+    scale = min(1.0, max_width / width)
+    dpg.add_image(texture, parent=parent, tag=tag, width=round(width * scale), height=round(height * scale))
+    return True
+
+
+def _render_explanation(view: analyse.ExplanationView) -> None:
+    global _explanation
+    _explanation = view
+    parent = 'analyse_predict_results'
+    dpg.add_spacer(height=6, parent=parent)
+    dpg.add_text('Where and when the model looked', parent=parent, color=_colors().analysis)
+    for line in view.lines:
+        dpg.add_text(line, parent=parent, color=_colors().primary, wrap=0)
+    for warning in view.warnings:
+        dpg.add_text(warning, parent=parent, color=_colors().warning, wrap=0)
+    for path, texture, tag in ((view.sheet, EXPLAIN_TEXTURES[0], 'analyse_explain_sheet_image'),
+                               (view.curve, EXPLAIN_TEXTURES[1], 'analyse_explain_curve_image')):
+        if path is not None and not _add_picture(path, texture, parent, tag):
+            dpg.add_text(f'{path.name} could not be shown.', parent=parent, color=_colors().warning, wrap=0)
+    if view.overlay is not None:
+        dpg.add_button(label='Play heatmap video', parent=parent, tag='analyse_explain_play_button',
+                       callback=on_play_heatmap)
+    dpg.add_text(f'Saved in {view.folder}', parent=parent, color=_colors().muted, wrap=0)
+
+
+def on_play_heatmap(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    global _overlay, _overlay_kind
+    if _explanation is None or _explanation.overlay is None:
+        return
+    _overlay, _overlay_kind = _explanation.overlay, 'heatmap'
+    _play(_overlay, overlay=True)
 
 
 def _render_asking(results: analyse.AskResults) -> None:
@@ -1139,6 +1202,10 @@ def _build_model_card(shell: Shell) -> None:
             dpg.bind_item_theme(button, shell.themes['run_button'])
             dpg.add_button(tag='analyse_predict_stop_button', label='Stop', height=44, enabled=False,
                            callback=on_stop_clicked)
+        dpg.add_checkbox(tag='analyse_explain_checkbox', label='Also show where and when the model looked',
+                         default_value=False)
+        dpg.add_text('Heatmaps over the frames the model saw, the frame that mattered most, and a check against a '
+                     'randomly re-initialised model. Takes a few extra model passes.', color=colors.muted, wrap=850)
         dpg.add_text('', tag='analyse_predict_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_predict_results'):
             pass

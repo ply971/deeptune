@@ -925,6 +925,7 @@ def validate_infer_config(cfg: InferenceConfig) -> list[str]:
     elif values.get('allow_unverified_labels'):
         issues.append('"Allow unverified class indices" only applies to an ensemble.')
     issues.extend(timeline_issues(cfg, values))
+    issues.extend(explain_issues(cfg, values))
     model = model_overrides(cfg) if not ensemble else {}
     if model and not cfg.confirm_model_overrides:
         names = ', '.join(co.by_key(co.INFER_OPTIONS)[key].label for key in model)
@@ -932,6 +933,24 @@ def validate_infer_config(cfg: InferenceConfig) -> list[str]:
                       'these overrides change the trained model" to run anyway.')
     if cfg.batch_size < 1:
         issues.append('Batch size must be at least 1.')
+    return issues
+
+
+def explain_issues(cfg: InferenceConfig, values: dict) -> list[str]:
+    """The explain controls, checked as infer.py checks them (infer.check_explain_args)."""
+    by = co.by_key(co.EXPLAIN_OPTIONS)
+    if not values.get('explain'):
+        set_ = [by[k].label for k in co.EXPLAIN_ONLY_KEYS if not co.is_default(by[k], values.get(k, by[k].empty))]
+        return [f'{", ".join(set_)}: these only apply with "Explain the first videos".'] if set_ else []
+    issues = []
+    if cfg.modality != 'video' or values.get('timeline') or values.get('ensemble'):
+        issues.append('"Explain the first videos" is for one trained video model, without a timeline or an ensemble.')
+    if (values.get('mode') or cfg.mode) != 'cls':
+        issues.append('"Explain the first videos" needs a classification run.')
+    for key in ('explain_max', 'explain_window'):
+        value = values.get(key, by[key].default)
+        if value is not None and int(value) < 1:
+            issues.append(f'{by[key].label} must be at least 1.')
     return issues
 
 

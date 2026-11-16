@@ -275,6 +275,11 @@ clip classifier is never used for tracking, segmenting or asking.
   model never trained on. Otherwise the page says it is not available and why, and
   withholds the number if the error model was fitted on a different number of clips.
 
+Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
+over each frame the model saw (Grad-CAM, or gradient x input for transformer backbones), a curve of how much the
+answer drops when each frame is hidden, and a check against a randomly re-initialised copy of the model. A failed
+check is shown as a warning. **Play heatmap video** plays the heatmap frames in the page's player.
+
 The model is rebuilt from the settings recorded next to the checkpoint. Predict refuses
 to start when the checkpoint is missing, when the run did not record its model version,
 class count or (for a frame model) pooling, or when its training and evaluation records

@@ -462,7 +462,22 @@ TIMELINE_OPTIONS = (
         'mAP and boundary error.', None, (), S_TIMELINE, browse='file'),
 )
 TIMELINE_ONLY_KEYS = tuple(opt.key for opt in TIMELINE_OPTIONS if opt.key != 'timeline')
-INFER_OPTIONS = INFER_OPTIONS + TIMELINE_OPTIONS
+# Explanations (infer.py --explain, explain/): the other explain flags only apply when it is on.
+S_EXPLAIN = 'Explain: where and when the model looked'
+EXPLAIN_OPTIONS = (
+    Opt('--explain', BOOL, 'Explain the first videos', 'Video classification: heatmaps over the frames the model saw '
+        '(Grad-CAM; gradient x input for transformer backbones) and how much the predicted class drops when each frame '
+        'is hidden. Written to explanations/ in the output folder. Shows what the output depends on, not that it is right.',
+        False, (), S_EXPLAIN),
+    Opt('--explain_max', INT, 'Videos to explain', 'The first this many videos (each takes a few model passes).', 3, (),
+        S_EXPLAIN),
+    Opt('--explain_window', INT, 'Frames hidden at once', 'For the importance over time.', 1, (), S_EXPLAIN),
+    Opt('--explain_sanity', BOOL, 'Check the heatmaps against random weights', 'Also explain a randomly re-initialised '
+        'copy of the model: its heatmap must differ from the real one (rank correlation below 0.5), or the heatmap '
+        'shows the picture, not what the model learned.', False, (), S_EXPLAIN),
+)
+EXPLAIN_ONLY_KEYS = tuple(opt.key for opt in EXPLAIN_OPTIONS if opt.key != 'explain')
+INFER_OPTIONS = INFER_OPTIONS + TIMELINE_OPTIONS + EXPLAIN_OPTIONS
 # With --ensemble, infer.py refuses every other flag (infer.ENSEMBLE_FLAGS).
 INFER_ENSEMBLE_KEYS = ('accept_weights_licence', 'allow_unverified_labels', 'ensemble')
 MODEL_OVERRIDE_KEYS = tuple(opt.key for opt in INFER_OPTIONS if opt.section == S_MODEL_OVERRIDE)

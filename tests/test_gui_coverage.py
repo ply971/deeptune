@@ -352,7 +352,8 @@ class Studio:
 
     # --- infer.py: the Test page, Test model ---------------------------------------------------------------------------
     # The timeline settings only apply with the timeline on, so each is tried with it on.
-    INFER_PREREQUISITES = {key: {'timeline': True} for key in co.TIMELINE_ONLY_KEYS}
+    INFER_PREREQUISITES = {**{key: {'timeline': True} for key in co.TIMELINE_ONLY_KEYS},
+                           **{key: {'explain': True} for key in co.EXPLAIN_ONLY_KEYS}}  # F3: likewise with --explain
 
     def press_test(self, ensemble: bool, set_control=None):
         from desktop import option_widgets as ow

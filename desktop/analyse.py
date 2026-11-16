@@ -437,6 +437,61 @@ def describe_expected_error(estimate: float, is_classifier: bool, fit: dict, tes
     return f'Expected error: on similar validation clips, the absolute error was about {amount}, in target units{count}.'
 
 
+# Explanations (F3): infer.py --explain writes explanations/<n>_<name>/explanation.json and its pictures.
+EXPLAIN_OPTIONS = {'explain': True, 'explain_max': 1, 'explain_sanity': True}
+
+
+@dataclass
+class ExplanationView:
+    folder: Path
+    lines: list = field(default_factory=list)  # what to say, in order
+    warnings: list = field(default_factory=list)
+    sheet: Optional[Path] = None  # heatmap over each sampled frame
+    curve: Optional[Path] = None  # drop in probability when each frame is hidden
+    overlay: Optional[Path] = None  # the heatmap frames as a short video
+
+
+METHOD_NAMES = {'gradcam_3d': 'Grad-CAM on the last 3D convolution', 'gradcam_2d_per_frame': 'Grad-CAM on each frame',
+                'gradcam_2d_clip': 'Grad-CAM, one map for the clip', 'gradient_x_input': 'gradient x input'}
+
+
+def read_explanation(out_dir: Path) -> Optional[ExplanationView]:
+    """The first explanation infer.py --explain wrote under ``out_dir``, or None (with a reason in warnings when
+    the file is there but unreadable)."""
+    folders = sorted(p.parent for p in (Path(out_dir) / 'explanations').glob('*/explanation.json'))
+    if not folders:
+        return None
+    folder = folders[0]
+    view = ExplanationView(folder)
+    try:
+        record = json.loads((folder / 'explanation.json').read_text(encoding='utf-8'))
+        occlusion = record['temporal_occlusion']
+        first = (f"Explained class: {record['explained_class']} ({float(record['probability']):.0%}), by "
+                 f"{METHOD_NAMES.get(record['method'], record['method'])}.")
+        second = (f"Most important of the {record['frames']} frames the model saw: frame "
+                  f"{occlusion['most_important_frame']} (hiding it lowers the probability most).")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        view.warnings.append(f'The explanation could not be read: {exc}')
+        return view
+    view.lines.extend([first, second, *(str(n) for n in record.get('notes') or [])])
+    sanity = record.get('sanity_check')
+    if isinstance(sanity, dict):
+        if sanity.get('passed'):
+            view.lines.append(f"Sanity check passed: a randomly re-initialised model gives a different heatmap "
+                              f"(rank correlation {sanity.get('rank_correlation')}).")
+        else:
+            view.warnings.append(f"Sanity check FAILED: a randomly re-initialised model gives a similar heatmap (rank "
+                                 f"correlation {sanity.get('rank_correlation')}), so this heatmap mostly shows the picture, "
+                                 'not what the model learned.')
+    view.lines.append('Red = where the output depends most. This shows what the model used, not that it is right.')
+    files = record.get('files') or {}
+    for attr, key in (('sheet', 'saliency_sheet'), ('curve', 'temporal_importance'), ('overlay', 'overlay')):
+        path = folder / str(files.get(key, ''))
+        if files.get(key) and path.is_file() and path.stat().st_size > 0:
+            setattr(view, attr, path)
+    return view
+
+
 def summarise_prediction(results: gc.InferenceResults, run: gc.RunResults, video: Path) -> PredictionView:
     """What one video's predictions.csv says, with the model that said it."""
     view = PredictionView(model=describe_run(run), video=Path(video).name)
