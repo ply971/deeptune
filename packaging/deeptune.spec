@@ -96,6 +96,8 @@ hiddenimports = [
     # ... and G2's evaluators (by module name; the scripts/ benchmarks are not packaged)
     "evaluators.video.localization_report", "evaluators.video.report", "evaluators.video.abstention_fit",
     "analysis.unsupervised", "analysis.timeline",
+    # F1: the Search Videos page (search_videos imports the SigLIP embedder lazily)
+    "search_videos", "analysis.video_search", "analysis.siglip_embedder",
 ]
 
 for _pkg in COLLECT_ALL_PACKAGES:

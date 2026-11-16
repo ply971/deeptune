@@ -380,7 +380,7 @@ def run_cli(argv, tiny_model=None):
     if tiny_model is not None:
         def factory(name):
             return tiny_model
-    return search_videos.main([str(a) for a in argv], embedder_factory=factory)
+    return search_videos.run([str(a) for a in argv], embedder_factory=factory)
 
 
 def test_cli_builds_an_index_searches_by_text_and_by_example_and_labels(library, tmp_path, tiny):
@@ -428,7 +428,7 @@ def test_cli_argument_mistakes_fail_before_any_model_loads(tmp_path, capsys, arg
     def factory(name):
         raise AssertionError('the model must not load')
     with pytest.raises(SystemExit) as exc:
-        search_videos.main(['--index', str(tmp_path / 'idx'), *argv], embedder_factory=factory)
+        search_videos.run(['--index', str(tmp_path / 'idx'), *argv], embedder_factory=factory)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
 

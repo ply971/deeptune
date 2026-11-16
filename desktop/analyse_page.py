@@ -228,6 +228,19 @@ def on_seek(sender: Any = 0, app_data: Any = None) -> None:
         _player.seek(float(app_data))
 
 
+def preview_at(path, seconds: float) -> Optional[str]:
+    """Load ``path`` into this page's preview and jump to ``seconds`` (the Search Videos page's "Show"). Returns a
+    problem in words, or None. The page must already be shown, so playback starts there."""
+    if _active is not None:
+        return 'Analyse Video is busy with a run; wait for it to finish or stop it first.'
+    dpg.set_value(VIDEO_INPUT, str(path))
+    on_load_video()
+    if _player is None or _original is None:
+        return dpg.get_value('analyse_video_status') or f'Could not open {path}.'
+    _player.seek(max(0.0, float(seconds)))
+    return None
+
+
 def fit_preview() -> None:
     """Fit the display only; the decoded frames stay untouched."""
     if not _texture_size or not dpg.does_item_exist(IMAGE):

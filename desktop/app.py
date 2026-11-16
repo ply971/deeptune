@@ -49,7 +49,8 @@ if str(ROOT) not in sys.path:
 # runner.py keeps using a real python.exe + the on-disk script path there.
 _TOOL_WORKERS = ("select_model", "ensemble", "extract_features", "train_feature_head", "analyse_embeddings",
                  # G2: the evaluators run by module name (desktop/tools.TOOLS[...].module); scripts/ is checkout-only
-                 "evaluators.video.localization_report", "evaluators.video.report", "evaluators.video.abstention_fit")
+                 "evaluators.video.localization_report", "evaluators.video.report", "evaluators.video.abstention_fit",
+                 "search_videos")  # F1: the Search Videos page
 if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", "--track-worker", "--tool-worker",
                                            "--segment-worker", "--ask-worker"):
     # PyInstaller's windowed bootloader doesn't reliably pick up
@@ -138,6 +139,7 @@ NAV_ITEMS = [
     ("ensemble", "09   Ensemble"),
     ("features", "10   Features & Probes"),
     ("evaluate", "11   Evaluate & Benchmarks"),
+    ("search", "12   Search Videos"),
 ]
 DT = 'dt'  # widget-tag prefix of the deeptune.py options on the Model page (desktop/cli_options.DEEPTUNE_OPTIONS)
 INFER = 'infer'  # ... and of the infer.py options on the Test page (INFER_OPTIONS)

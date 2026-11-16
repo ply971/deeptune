@@ -165,7 +165,8 @@ def example_frame(args):
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
-def main(argv=None, embedder_factory=None) -> dict:
+def run(argv=None, embedder_factory=None) -> dict:
+    """Do the work and return a short report (tests read it). ``embedder_factory(model_name)`` replaces SigLIP."""
     p = get_parser()
     args = p.parse_args(argv)
     check_args(p, args)
@@ -256,5 +257,11 @@ def main(argv=None, embedder_factory=None) -> dict:
     return report
 
 
+def main(argv=None) -> int:
+    """Entry point, also for the packaged app's --tool-worker (which exits with what this returns)."""
+    run(argv)
+    return 0
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
