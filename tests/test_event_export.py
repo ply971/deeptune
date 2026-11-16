@@ -81,7 +81,11 @@ def test_summary_by_video_gives_seconds_and_shares_of_known_lengths(tmp_path, cl
     assert record['kind'] == 'labels' and record['events'] == 3
     by_video = pd.read_csv(tmp_path / 'out' / 'summary_by_video.csv').set_index('video_id')
     assert by_video.loc['kitchen', 'sec_red'] == 3.0 and by_video.loc['kitchen', 'share_blue'] == pytest.approx(0.5, abs=0.02)
-    assert by_video.loc['garden', 'share_red'] == pytest.approx(0.25, abs=0.02) and 'street' not in by_video.index
+    assert by_video.loc['garden', 'share_red'] == pytest.approx(0.25, abs=0.02)
+    # street has only a proposal: it is a row (so averages are over every video) marked as not labelled yet
+    assert by_video.loc['street', 'events'] == 0 and by_video.loc['street', 'sec_red'] == 0
+    assert list(by_video['labelled']) == [True, True, False] or dict(by_video['labelled']) == {
+        'kitchen': True, 'garden': True, 'street': False}
 
 
 def test_a_clip_holds_exactly_the_events_frames(tmp_path, clips):
@@ -194,3 +198,178 @@ def test_a_video_called_0001_keeps_its_id_and_path(tmp_path):
     ee.export_events(tmp_path / 'run', tmp_path / 'out', log=lambda m: None)
     events = pd.read_csv(tmp_path / 'out' / 'events.csv', dtype={'video_id': str})
     assert set(events['video_id']) == {'0001'} and set(events['video']) == {str(clip)}
+
+
+# --- review fixes (V-072) ---------------------------------------------------------------------------------------------
+INDEX_BITS, CELL = 10, 16
+
+
+def _index_frame(i, w=80, h=32):
+    """A frame that shows its own index as 10 black/white cells."""
+    img = np.zeros((h, w, 3), np.uint8)
+    for b in range(INDEX_BITS):
+        if (i >> b) & 1:
+            r, c = divmod(b, 5)
+            img[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL] = 255
+    return img
+
+
+def _index_of(rgb):
+    g = rgb.mean(axis=2)
+    return sum(1 << b for b in range(INDEX_BITS)
+               if g[divmod(b, 5)[0] * CELL + 4:(divmod(b, 5)[0] + 1) * CELL - 4,
+                    divmod(b, 5)[1] * CELL + 4:(divmod(b, 5)[1] + 1) * CELL - 4].mean() > 127)
+
+
+def _write_vfr(path, pts_ms):
+    """MPEG-4 video whose frame i is shown at pts_ms[i] ms and shows the number i."""
+    import av
+    from fractions import Fraction
+    container = av.open(str(path), 'w')
+    stream = container.add_stream('mpeg4', rate=30)
+    stream.width, stream.height, stream.pix_fmt = 80, 32, 'yuv420p'
+    stream.bit_rate = 2_000_000
+    stream.codec_context.time_base = stream.time_base = Fraction(1, 1000)
+    for i, pts in enumerate(pts_ms):
+        frame = av.VideoFrame.from_ndarray(_index_frame(i), format='rgb24')
+        frame.pts, frame.time_base = pts, Fraction(1, 1000)
+        for packet in stream.encode(frame):
+            container.mux(packet)
+    for packet in stream.encode():
+        container.mux(packet)
+    container.close()
+    return path
+
+
+@pytest.fixture
+def vfr_video(tmp_path):
+    """60 frames at 30 fps (2 s), then 30 frames at 10 fps (3 s)."""
+    pts = [round(i * 1000 / 30) for i in range(60)] + [2000 + round(i * 100) for i in range(30)]
+    return _write_vfr(tmp_path / 'vfr.mp4', pts)
+
+
+@pytest.mark.parametrize('start, end', [(0.5, 1.5), (1.8, 2.6), (2.0, 2.5), (3.3, 4.0)])
+def test_a_variable_frame_rate_clip_holds_the_frames_shown_in_the_event_and_keeps_their_timing(tmp_path, vfr_video,
+                                                                                                start, end):
+    from datasets.video_io import VideoReader
+    with VideoReader(str(vfr_video), backend='pyav') as reader:
+        assert reader.metadata().variable_fps
+        want = list(range(reader.time_to_index(start), reader.time_to_end_index(end)))
+        source_times = reader.frame_times()
+    info = ee.cut_clip(vfr_video, start, end, tmp_path / 'c.mp4')
+    with VideoReader(str(tmp_path / 'c.mp4'), backend='pyav') as clip:
+        got = [_index_of(f) for f in clip.get_frames(range(clip.metadata().frame_count))]
+        clip_times = clip.frame_times()
+    assert got == want and info['frames'] == len(want)
+    assert info['clip_start_sec'] == pytest.approx(source_times[want[0]], abs=1e-3)
+    # each frame keeps its place in time: the gaps between frames are the source's, not an average frame rate's
+    assert np.allclose(np.diff(clip_times), np.diff(source_times[want]), atol=2e-3)
+
+
+def test_an_event_after_the_end_of_the_video_is_refused(tmp_path, clips):
+    with pytest.raises(ValueError, match='after the video ends'):
+        ee.cut_clip(clips[0], 7.0, 8.0, tmp_path / 'z.mp4')
+    assert not (tmp_path / 'z.mp4').exists()
+
+
+def test_a_used_output_folder_is_refused_and_overwrite_leaves_only_the_new_clips(tmp_path, clips):
+    run = write_timeline(tmp_path / 'tl', clips)
+    out = tmp_path / 'out'
+    ee.export_events(run, out, clips=True, log=lambda m: None)
+    before = sorted(p.name for p in (out / 'clips').rglob('*.mp4'))
+    with pytest.raises(FileExistsError, match='already holds an export'):
+        ee.export_events(run, out, labels=['wash'], clips=True, log=lambda m: None)
+    assert sorted(p.name for p in (out / 'clips').rglob('*.mp4')) == before  # nothing touched
+    ee.export_events(run, out, labels=['wash'], clips=True, overwrite=True, log=lambda m: None)
+    events = pd.read_csv(out / 'events.csv', keep_default_na=False)
+    listed = {c for c in events['clip'] if c}
+    on_disk = {str(p.relative_to(out)).replace('\\', '/') for p in (out / 'clips').rglob('*.mp4')}
+    assert listed == on_disk and len(listed) == 1 and set(events['label']) == {'wash'}
+
+
+def test_the_cli_and_the_app_refuse_a_used_folder_without_overwrite(tmp_path, clips, capsys):
+    import export_events
+    from desktop import tools
+    run = write_timeline(tmp_path / 'tl', clips)
+    out = tmp_path / 'out'
+    export_events.run(['--source', str(run), '--out', str(out)])
+    with pytest.raises(SystemExit) as exc:
+        export_events.run(['--source', str(run), '--out', str(out), '--labels', 'cook'])
+    assert exc.value.code == 2 and '--overwrite' in capsys.readouterr().err
+    assert export_events.run(['--source', str(run), '--out', str(out), '--labels', 'cook', '--overwrite'])['events'] == 2
+    issues = tools.validate_tool(tools.ToolConfig('export_events', {'source': str(run), 'out': str(out)}))
+    assert any('already holds an export' in i for i in issues)
+    assert tools.validate_tool(tools.ToolConfig('export_events', {'source': str(run), 'out': str(out),
+                                                                  'overwrite': True})) == []
+
+
+def test_every_analysed_video_is_in_the_summary_and_export_json_says_how_many(tmp_path, clips):
+    run = write_timeline(tmp_path / 'tl', clips)
+    record = ee.export_events(run, tmp_path / 'out', labels=['wash'], log=lambda m: None)
+    by_video = pd.read_csv(tmp_path / 'out' / 'summary_by_video.csv').set_index('video_id')
+    assert sorted(by_video.index) == ['garden', 'gone', 'kitchen'] and record['videos_analysed'] == 3
+    assert by_video.loc['kitchen', 'events'] == 0 and by_video.loc['kitchen', 'sec_wash'] == 0
+    assert by_video.loc['garden', 'events'] == 1 and record['videos'] == 1
+
+
+def test_label_folders_are_distinct_safe_and_inside_clips(tmp_path):
+    labels = ['..', '\u0637\u0628\u062e', '\u70f9\u996a', 'a b', 'a_b', 'nul', 'NUL', 'cook']
+    folders = ee.label_folders(labels)
+    assert len({f.lower() for f in folders.values()}) == len(labels)
+    for label, name in folders.items():
+        assert name not in ('.', '..') and '/' not in name and '\\' not in name
+        assert name.split('.')[0].lower() not in ('nul', 'con', 'prn', 'aux')
+        target = (tmp_path / 'clips' / name).resolve()
+        assert target.parent == (tmp_path / 'clips').resolve()
+        target.mkdir(parents=True)  # Windows accepts it
+    assert folders['\u0637\u0628\u062e'] == '\u0637\u0628\u062e' and folders['\u70f9\u996a'] == '\u70f9\u996a'
+    assert folders['cook'] == 'cook'
+
+
+def test_odd_labels_get_their_own_clip_folders_end_to_end(tmp_path, clips):
+    p = lb.LabelProject(path=tmp_path / 'p.json')
+    p.add_videos(clips[:1], duration_of=lb.video_duration)
+    for i, label in enumerate(['..', 'nul', 'a b', 'a_b']):
+        p.add_segment(clips[0], i, i + 1, label)
+    p.save()
+    record = ee.export_events(p.path, tmp_path / 'out', clips=True, log=lambda m: None)
+    assert record['clips']['made'] == 4 and not record['clips']['failed']
+    events = pd.read_csv(tmp_path / 'out' / 'events.csv', keep_default_na=False)
+    assert all(c.startswith('clips/') and c.count('/') == 2 for c in events['clip'])
+    assert events['clip'].map(lambda c: c.split('/')[1]).nunique() == 4
+    assert set(record['clips']['label_folders']) == {'..', 'nul', 'a b', 'a_b'}
+
+
+def test_the_tables_are_there_even_if_cutting_stops_half_way(tmp_path, clips, monkeypatch):
+    run = write_timeline(tmp_path / 'tl', clips)
+    calls = []
+
+    def stop_on_second(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return {'frames': 1, 'clip_start_sec': 0.0, 'clip_end_sec': 0.1}
+    monkeypatch.setattr(ee, 'cut_clip', stop_on_second)
+    with pytest.raises(KeyboardInterrupt):
+        ee.export_events(run, tmp_path / 'out', clips=True, log=lambda m: None)
+    events = pd.read_csv(tmp_path / 'out' / 'events.csv')
+    assert len(events) == 4 and (tmp_path / 'out' / 'summary_by_video.csv').is_file()
+
+
+def test_clip_times_are_kept_and_a_broken_video_is_listed_not_fatal(tmp_path, clips):
+    run = write_timeline(tmp_path / 'tl', clips)
+    clips[1].write_bytes(b'not a video')  # garden
+    record = ee.export_events(run, tmp_path / 'out', clips=True, pad_sec=0.5, log=lambda m: None)
+    assert record['clips']['made'] == 2 and len(record['clips']['failed']) == 2  # garden broken, gone missing
+    events = pd.read_csv(tmp_path / 'out' / 'events.csv', keep_default_na=False)
+    first = events[(events['video_id'] == 'kitchen') & (events['label'] == 'cook')].iloc[0]  # 0-2 s, padded: 0 to 2.5
+    assert (float(first['clip_start_sec']), float(first['clip_end_sec']), int(first['clip_frames'])) == (0.0, 2.5, 25)
+
+
+def test_labels_that_are_not_in_the_source_and_empty_results_are_warned_about(tmp_path, clips):
+    run = write_timeline(tmp_path / 'tl', clips)
+    said = []
+    record = ee.export_events(run, tmp_path / 'out', labels=['cokk'], log=said.append)
+    assert record['events'] == 0 and len(record['warnings']) == 2
+    assert any('cokk not in this source' in m and 'Background, cook, wash' in m for m in said)
+    assert any('no events are left' in m for m in said)

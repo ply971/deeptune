@@ -612,6 +612,12 @@ def _export_events_issues(cfg: ToolConfig) -> list[str]:
         issues.append('Shrink clips to: 0 (keep) or at least 16 px.')
     if set(cfg.get('labels') or ()) & set(cfg.get('skip_labels') or ()):
         issues.append('A label cannot be both kept and left out.')
+    from analysis.event_export import used_outputs
+    out = cfg.get('out')
+    used = used_outputs(Path(out).expanduser()) if out else []
+    if used and not cfg.get('overwrite'):
+        issues.append(f'The output folder already holds an export ({", ".join(used)}): choose another folder or tick '
+                      '"Replace an earlier export there".')
     return issues
 
 

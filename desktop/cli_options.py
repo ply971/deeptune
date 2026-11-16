@@ -40,7 +40,7 @@ class Opt:
     required: bool = False  # always emitted
     remainder: bool = False  # argparse.REMAINDER: emitted last, words as given
     hidden: bool = False  # no widget of its own: a button sets it (e.g. select_model.py --dry_run)
-    browse: str = ''  # 'file' or 'folder': the widget gets a Browse button
+    browse: str = ''  # 'file' or 'folder': the widget gets a Browse button; 'both': one for a folder, one for a file
     repeat: bool = False  # argparse action='append': the flag is repeated before each word
 
     @property
@@ -804,15 +804,18 @@ LOCALIZATION_OPTIONS = (
 EXPORT_EVENTS_OPTIONS = (
     Opt('--source', TEXT, 'Events from', 'A timeline run folder (Test page, --timeline on a folder of videos), a search '
         'results folder (Search Videos) or a label project file (.json, Label Videos).', None, required=True,
-        browse='folder'),
+        browse='both'),
     Opt('--out', TEXT, 'Output folder', 'events.csv, the summaries, export.json and clips/ go here.', None,
         required=True, browse='folder'),
+    Opt('--overwrite', BOOL, 'Replace an earlier export there', 'Removes its tables and clips/ first. Without it, a '
+        'folder an export already used is refused (old clips would point at the wrong events).', False),
     Opt('--labels', WORDS, 'Only these labels', 'Blank: every label.', ()),
     Opt('--skip_labels', WORDS, 'Leave out these labels', 'e.g. Background', ()),
     Opt('--min_score', OPT_FLOAT, 'Minimum score', 'Timeline confidence or search similarity. Blank: no floor (a label '
         'project has no scores).', None),
     Opt('--min_duration_sec', FLOAT, 'Minimum length (s)', 'Leave out shorter events.', 0.0),
-    Opt('--clips', BOOL, 'Cut one MP4 per event', 'OpenCV, no sound, frame-exact.', False),
+    Opt('--clips', BOOL, 'Cut one MP4 per event', 'No sound; frames by presentation time, so variable-frame-rate '
+        'videos are cut right.', False),
     Opt('--pad_sec', FLOAT, 'Padding (s)', 'Added before and after each clip.', 0.0),
     Opt('--max_clips', INT, 'At most this many clips', 'The first events, in video and time order (default 200).', 200),
     Opt('--max_side', INT, 'Shrink clips to (px)', 'Longer side at most this; 0 keeps the size.', 0),

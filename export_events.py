@@ -10,8 +10,9 @@ Examples::
     python export_events.py --source runs/search --out runs/found --clips --pad_sec 1
     python export_events.py --source labels/kitchen.json --out runs/my-labels --clips
 
-Writes ``events.csv`` (event, label, video, start/end/duration, score, source, clip), ``summary_by_label.csv``,
-``summary_by_video.csv`` (seconds and share of each label per video), ``export.json`` and ``clips/<label>/``.
+Writes ``events.csv`` (event, label, video, start/end/duration, score, source, clip and its actual times),
+``summary_by_label.csv``, ``summary_by_video.csv`` (seconds and share of each label per video, every video of the
+source), ``export.json`` and ``clips/<label>/``. A folder used by an earlier export needs ``--overwrite``.
 Events from a timeline or a search are model output, not checked results; a label project's are yours.
 """
 from __future__ import annotations
@@ -30,6 +31,9 @@ def get_parser() -> argparse.ArgumentParser:
                    help='A timeline run folder (infer.py --timeline), a search results folder (search_videos.py) or '
                         'a label project file (.json, the Label Videos page).')
     p.add_argument('--out', type=str, required=True, help='Folder for events.csv, the summaries and the clips.')
+    p.add_argument('--overwrite', action='store_true',
+                   help='--out already holds an export: remove its tables and clips/ first (without this it is refused, '
+                        'since event numbers change with the filters and old clips would point at the wrong events).')
     f = p.add_argument_group('which events')
     f.add_argument('--labels', type=str, nargs='+', default=None, help='Keep only these labels.')
     f.add_argument('--skip_labels', type=str, nargs='+', default=None, help='Leave out these labels (e.g. Background).')
@@ -38,7 +42,9 @@ def get_parser() -> argparse.ArgumentParser:
                         'projects have no scores, so this leaves nothing of them.')
     f.add_argument('--min_duration_sec', type=float, default=0.0, help='Leave out events shorter than this.')
     c = p.add_argument_group('clips')
-    c.add_argument('--clips', action='store_true', help='Also cut one MP4 per event (OpenCV, no sound).')
+    c.add_argument('--clips', action='store_true',
+                   help='Also cut one MP4 per event (MPEG-4, no sound; frames by presentation time, so variable-frame-'
+                        'rate videos are cut right).')
     c.add_argument('--pad_sec', type=float, default=0.0, help='Seconds added before and after each clip.')
     c.add_argument('--max_clips', type=int, default=200, help='Cut at most this many clips (the first events).')
     c.add_argument('--max_side', type=int, default=0, help='Shrink clips so the longer side is at most this (0: keep).')
@@ -61,6 +67,9 @@ def check_args(p: argparse.ArgumentParser, args) -> None:
         p.error('--max_side must be 0 (keep) or at least 16')
     if args.labels and args.skip_labels and set(args.labels) & set(args.skip_labels):
         p.error('a label cannot be both kept (--labels) and left out (--skip_labels)')
+    used = ee.used_outputs(args.out)
+    if used and not args.overwrite:
+        p.error(f'--out {args.out} already holds an export ({", ".join(used)}): choose another folder or add --overwrite')
 
 
 def run(argv=None) -> dict:
@@ -69,7 +78,8 @@ def run(argv=None) -> dict:
     check_args(p, args)
     record = ee.export_events(args.source, args.out, labels=args.labels or (), skip_labels=args.skip_labels or (),
                               min_score=args.min_score, min_duration_sec=args.min_duration_sec, clips=args.clips,
-                              pad_sec=args.pad_sec, max_clips=args.max_clips, max_side=args.max_side)
+                              pad_sec=args.pad_sec, max_clips=args.max_clips, max_side=args.max_side,
+                              overwrite=args.overwrite)
     print(f"{record['events']} event(s) from {record['videos']} video(s) ({record['what']}) -> {Path(args.out) / 'events.csv'}")
     if args.clips:
         c = record['clips']

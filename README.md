@@ -1107,13 +1107,23 @@ python export_events.py --source runs/tl --out runs/events --skip_labels Backgro
 ```
 
 `export_events.py` reads a timeline run, a search result (`search_videos.py`) or a label project (the app's
-**Label Videos** page, confirmed segments only) and writes `events.csv` (event, label, video, start, end, length,
-score, clip), `summary_by_label.csv` (events, total and mean seconds, videos, mean score),
-`summary_by_video.csv` (seconds and share of each label per video; timeline labels may overlap, so shares can add
-up to more than 1) and `export.json` (`"kind": "model_output"` for timeline and search events). `--clips` cuts one
-MP4 per event with OpenCV (frame-exact by frame index, no sound, `--pad_sec`, `--max_side`, at most
-`--max_clips`); a clip that cannot be cut is listed with its reason. Filters: `--labels`, `--skip_labels`,
-`--min_score`, `--min_duration_sec`. The app's Evaluate & Benchmarks page has it as **Export events**.
+**Label Videos** page, confirmed segments only) and writes:
+
+- `events.csv`: event, label, video, start, end, length, score, and the clip with its actual start, end and frames;
+- `summary_by_label.csv`: events, total and mean seconds, videos, mean score;
+- `summary_by_video.csv`: seconds and share of each label for **every** video of the source, also those with no
+  exported events. Shares add up to at most 1. For a label project a `labelled` column marks videos with no
+  confirmed segment yet;
+- `export.json`: `"kind": "model_output"` for timeline and search events, plus `videos_analysed`, warnings and the
+  label-to-folder map.
+
+`--clips` cuts one MP4 per event (MPEG-4 Part 2, no sound, `--pad_sec`, `--max_side`, at most `--max_clips`).
+Seconds become frames by presentation time, as the timeline's windows do, and every frame keeps its timestamp,
+so variable-frame-rate videos are cut and played right. A clip that cannot be cut is listed with its reason.
+Filters: `--labels`, `--skip_labels`, `--min_score`, `--min_duration_sec`. A label that is not in the source, or
+filters that leave nothing, are warned about. A folder that already holds an export is refused unless
+`--overwrite` is given, because event numbers change with the filters and old clips would point at the wrong
+events. A search keeps only its top moments, so its totals are not how much of the folder shows the query. The app's Evaluate & Benchmarks page has it as **Export events**.
 
 ## Label your own videos (desktop app)
 
