@@ -22,6 +22,35 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-16 - Codex continuation of merge-useful: decoder reviewed and corrected; full suite waits for RAM
+- Resumed Claude's first open item in `.claude/wt/MU`, `video/merge-useful`.
+  Found the later `bdb708d` gap fallback already merged at `222fded`, after the written handoff.
+  Saved the reviewed correction as **78fc043**; F1-F4/E1 remain unmerged into `video-analysis`.
+- ML Critic **V-075** reproduced packet/display indexing returning frames backward in time.
+  Ported displayed-frame indexing and clean sequential fallback from `9da38fa`; kept the strict/tolerant API.
+  **V-076** then found sparse past-end requests stopping at the last sampled frame. Fixed the reseek guard
+  and all-past-end requests. **V-077** approves the decoder changes, subject to the full-suite gate.
+  Existing tests were not edited, skipped, weakened or removed. Added non-display, stale-fallback and five tail cases.
+- Independent CPU pixel checks: GolfSwing 275 displayed frames (348 packets), Basketball 482 (528 packets);
+  all 16 ordinary samples per clip match sequential decoding, and old packet-index requests now clamp to the
+  actual last displayed frame. The fallback-map-clearing mutant is caught. Evidence: `.artifacts/critic-v076/`.
+  Metadata now decodes without RGB conversion; earlier demux-only timing claims do not cover that cost.
+- CPU pytest: **44 passed, 3 skipped in 2.23s** (decoder; optional TorchCodec absent);
+  **81 passed, 1 warning in 10.46s** (chapters/export/search/label GUI; warning is pytest cache access).
+  Logs/XML: `.claude/wt/MU/.artifacts/codex-resume-20261116/`.
+  First lightweight run in a workspace temporary path: **1 failed, 80 passed in 16.81s**; the existing label-page
+  assertion expects an unquoted path, while the app correctly quotes the spaces in `Ahmed Magdy`.
+  Re-ran unchanged tests with the documented D: basetemp; all passed. `pip check`: no broken requirements.
+- Full suite **not started**: idle available RAM repeatedly 0.78-1.21 GiB (preflight with torch: 0.38 GiB).
+  Device preflight `cpu 0`; CPU tests used `CUDA_VISIBLE_DEVICES=-1`, two OMP/MKL threads, offline hub flags.
+  No training/test job was active at the process check. Disk: C: 5.81 GiB, D: 117.42 GiB free.
+  LoRA linear-head run actually exited 1 at 05:13 after the Basketball decode error; not a finished result.
+- **Exact next step:** when RAM permits (aim for at least 3 GiB idle), run the full CPU suite on
+  `video/merge-useful`, using a fresh `D:/DeepTuneBenchmarks/pytest-tmp` basetemp. Preserve logs and real summary;
+  then fast-forward `video-analysis` only if green. Keep seed-study coverage explicit if using chunks.
+  Do not restart LoRA, df-analyze, or campaign03 ahead of this gate. No GPU jobs, downloads, installs or pushes
+  were performed in this continuation. The user authorized continuation without discretionary permission questions.
+
 ### 2026-11-16 - useful features F1-F4 + E1 chapters, reviews and fix rounds (Claude Code, user asleep)
 - User asked for features "people will actually need", then "build all of them ... do everything". One branch each,
   worktrees under `.claude/wt/`, each through plan -> tests -> ML Critic -> fixes. Not merged into `video-analysis` yet:

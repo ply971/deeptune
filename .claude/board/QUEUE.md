@@ -271,3 +271,20 @@ Update: A1 fix round done (3ec722c, 97202c1, c7c5b02; V-025) → the Critic is r
 - User stopped the idle campaign03 controller (see D:/DeepTuneBenchmarks/results/ucf101-campaign03/PAUSED-BY-USER.md):
   1/333 done (r3d18_frozen split1 seed42, 0.8364). Do not relaunch resume_full_campaign.py unchanged: it is pinned to job 1.
 - GPU now: r3d_18 feature extraction for UCF101 split 1, then the grouper study on CPU, then the full suite.
+
+### 2026-11-16 - Codex resumes latest Claude handoff: merge-useful verification first
+- Supersedes the older queue order above; latest PROGRESS entry remains authoritative. Worktree `.claude/wt/MU`,
+  branch `video/merge-useful`: F1-F4/E1 integration plus the late gap fix `bdb708d` at `222fded`.
+- V-075/V-076 uncovered packet/display mixing and early sparse-tail clamping. Corrected in **78fc043**:
+  displayed-frame metadata, clean sequential fallback, true end clamping; old tests untouched.
+  V-077 approves decoder changes after real two-clip pixel checks and the fallback-clearing mutant check.
+- Actual CPU pytest summaries: **44 passed, 3 skipped in 2.23s**; **81 passed, 1 warning in 10.46s**.
+  Earlier workspace-temp feature run: **1 failed, 80 passed in 16.81s** (existing unquoted-path assertion);
+  unchanged tests pass with the documented D: basetemp. pip check clean. Evidence in MU `.artifacts/codex-resume-20261116/`.
+- Full suite not started: idle RAM repeatedly below 1.3 GiB. No active training/pytest job observed.
+  LoRA linear-head job ended with exit 1 at 05:13 due to the Basketball decode error; do not report a final score.
+- **FIRST OPEN ITEM:** when enough RAM is free (aim >=3 GiB idle), run the entire CPU suite in MU with fresh D:
+  basetemp and logs/JUnit, including or separately accounting for seed studies; fast-forward video-analysis only
+  after it passes. No feature merge yet. No new GPU queue, df-analyze retry, download, install or push in this continuation.
+- User: accept continuation without discretionary permission questions. Preserve user files/other worktrees;
+  do not close unrelated applications or restart old experiment controllers to bypass resource guards.
