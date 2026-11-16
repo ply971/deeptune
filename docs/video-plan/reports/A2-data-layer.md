@@ -3,6 +3,27 @@
 Agent A2, branch `video/A2-data-layer`, based on `video-analysis` @ 05cf682 (A1 + A4 merged).
 Tasks 7 (frame cache) and 8 (snippet feature cache) are left to B1; the hooks are described below.
 
+## Decoder integration correction (2026-11-16, V-075/V-076)
+
+The integration branch now indexes **displayed frames**, using the correction
+previously verified on `video/real-benchmarks` at `9da38fa`. Packet counts are
+not exact frame counts: GolfSwing `v_GolfSwing_g22_c03.avi` has 348 packets
+but 275 displayed frames, and Basketball `v_Basketball_g16_c01.avi` has 528
+packets but 482 displayed frames. A failed seek discards its partial frame,
+motion-vector and picture-type maps before a sequential retry. Past-end
+requests in tolerant mode repeat the true final displayed frame, including
+sparse reads and requests entirely beyond the end. Strict mode still raises.
+An interior decode miss in tolerant mode uses a preceding returned frame, or
+a following one if no preceding frame was returned; this can be a different
+sampled frame rather than the immediately adjacent frame.
+
+Metadata now requires a decode pass without RGB conversion. Earlier demux-only
+I/O timing claims in this report do not measure that cost. The regression and
+pixel-audit helper are carried over from the benchmark branch, with new tail
+and fallback regressions. Targeted CPU verification: **44 passed, 3 skipped in
+2.23s** (the optional TorchCodec backend is absent). Full integrated CPU
+verification remains pending; this correction is not a completed LoRA result.
+
 ## Plan (written first; executed without waiting, as instructed)
 - **New** `datasets/video_io.py` (decoder abstraction + codec motion vectors), `datasets/video_sampling.py`
   (uniform / segment / dense / motion), `datasets/video_augment.py` (clip-consistent augmentation),

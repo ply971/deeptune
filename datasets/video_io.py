@@ -266,10 +266,10 @@ class VideoReader:
         """uint8 ``[T, H, W, 3]`` RGB frames at `indices` (any order, repeats allowed).
 
         Indices that cannot be decoded raise ``IndexError`` unless `clamp_to_end`
-        is set; then frames past the last decodable one repeat it, and frames lost
-        inside the video (a corrupt packet: a file whose header promises more
-        frames than decode, e.g. UCF101 v_Basketball_g16_c01.avi) take the nearest
-        decoded frame before them, else after them (both logged).
+        is set; then frames past the last decodable one repeat it. Missing
+        interior frames use the preceding frame returned by the backend, or
+        the next returned frame when none precedes them (both logged). This
+        may be another sampled frame rather than the immediately adjacent one.
         Frames whose resolution changes mid-stream are resized to the size of
         the first returned frame (logged).
         """
@@ -299,7 +299,8 @@ class VideoReader:
                 for t in inside:
                     before = have[have < t]
                     substitute[t] = int(before[-1]) if len(before) else int(have[have > t][0])
-                LOGGER.warning('%s: frame(s) %s could not be decoded (corrupt data); using the nearest decoded frame.',
+                LOGGER.warning('%s: frame(s) %s could not be decoded; using a preceding returned frame, '
+                               'or the next returned frame when none precedes it.',
                                describe_source(self.source), inside[:5])
             if len(inside) < len(missing):
                 LOGGER.warning('%s: only %d frames are decodable; repeating the last frame for %d requested '
@@ -518,37 +519,28 @@ class _PyAVBackend:
             self._time_base = stream.time_base
             rate = stream.average_rate or stream.guessed_rate or stream.base_rate
             fps = float(rate) if rate else 0.0
-            pts, key_pts, packets = [], [], 0
-            for packet in container.demux(stream):
-                if not packet.size:
-                    continue
-                if packet.pts is not None and packet.is_keyframe:
-                    key_pts.append(packet.pts)  # discarded keyframes are still where a seek lands
-                if getattr(packet, 'is_discard', False):
-                    # Samples before an MP4 edit list's start (e.g. `ffmpeg -c copy` trims):
-                    # demuxed, decoded as references, but never shown -- not frames of the video.
-                    continue
-                packets += 1
-                if packet.pts is not None:
-                    pts.append(packet.pts)
-            if packets == 0:
-                raise VideoDecodeError(f'{describe_source(self.source)} contains no video frames (zero length).')
-            unique = np.unique(np.asarray(pts, dtype=np.int64))
-            # Timestamps index frames exactly only if every packet has its own one.
-            self._pts = unique if len(unique) == packets else None
-            # The first decoded frame gives the true size and display rotation, and
-            # must be the first indexed timestamp; otherwise index by counting decoded frames.
-            container.seek(0)
-            first = next(iter(container.decode(stream)), None)
+            pts, key_indices, count, first = [], [], 0, None
+            # Packets are not frames: MPEG-4 AVI can contain non-display VOPs,
+            # and a packet may yield zero or several displayed frames. Build
+            # the index from decoder output without converting pixels to RGB.
+            for frame in container.decode(stream):
+                if first is None:
+                    first = frame
+                if frame.key_frame:
+                    key_indices.append(count)
+                if frame.pts is not None:
+                    pts.append(int(frame.pts))
+                count += 1
             if first is None:
                 raise VideoDecodeError(f'{describe_source(self.source)} contains no decodable frames.')
-            if self._pts is not None and (first.pts is None or int(first.pts) != int(self._pts[0])):
-                LOGGER.warning('%s: first shown frame does not match the packet index; reading sequentially.',
-                               describe_source(self.source))
-                self._pts = None
+            unique = np.unique(np.asarray(pts, dtype=np.int64))
+            # Keep presentation order, rather than sorting non-monotonic PTS
+            # into a different clip. Such streams use the counted-frame path.
+            self._pts = (np.asarray(pts, dtype=np.int64)
+                         if len(unique) == count and (len(pts) < 2 or np.all(np.diff(pts) > 0)) else None)
             if self._pts is not None:
-                self._keys = np.unique(np.searchsorted(self._pts, np.asarray(key_pts, dtype=np.int64)))
-            variable, duration = False, (packets / fps if fps else 0.0)
+                self._keys = np.asarray(key_indices, dtype=np.int64)
+            variable, duration = False, (count / fps if fps else 0.0)
             if self._pts is not None and stream.time_base is not None:
                 times = (self._pts - self._pts[0]) * float(stream.time_base)
                 steps = np.diff(times)
@@ -561,8 +553,8 @@ class _PyAVBackend:
             if rotation in (90, 270):
                 width, height = height, width
             self._meta = VideoMetadata(
-                fps=fps, frame_count=packets, duration=duration, width=width, height=height,
-                codec=str(stream.codec_context.name), backend='pyav', frame_count_exact=self._pts is not None,
+                fps=fps, frame_count=count, duration=duration, width=width, height=height,
+                codec=str(stream.codec_context.name), backend='pyav', frame_count_exact=True,
                 variable_fps=variable, rotation=rotation)
         finally:
             container.close()
@@ -648,7 +640,9 @@ def _av_iterate(backend: _PyAVBackend, targets, want_frames: bool, want_mvs: boo
             container.close()
 
     pts_index = backend._pts
-    if pts_index is None or targets[-1] < SEQUENTIAL_READ_LIMIT or meta.frame_count <= SEQUENTIAL_READ_LIMIT:
+    if (pts_index is None or targets[-1] < SEQUENTIAL_READ_LIMIT
+            or meta.frame_count <= SEQUENTIAL_READ_LIMIT or targets[0] >= meta.frame_count):
+        # Entirely past-end requests still need the true last decoded frame.
         sequential()
         return frames, mvs, kinds
 
@@ -686,7 +680,9 @@ def _av_iterate(backend: _PyAVBackend, targets, want_frames: bool, want_mvs: boo
                     continue
                 # Re-seek only after reaching a target (guarantees progress) and only
                 # when the next target sits behind a keyframe we have not reached.
-                if advanced and key_before(targets[cursor]) > index:
+                # An out-of-range next target has no seek position: continue
+                # to EOF so clamping gets the true last displayed frame.
+                if advanced and targets[cursor] < len(pts_index) and key_before(targets[cursor]) > index:
                     reseek = True
                     break
             if not reseek:
@@ -697,6 +693,10 @@ def _av_iterate(backend: _PyAVBackend, targets, want_frames: bool, want_mvs: boo
     if any(t not in kinds for t in targets if t < len(pts_index)):
         # A seek landed past a target (odd index/timestamps): exact sequential re-read.
         LOGGER.debug('%s: seek missed frames; re-reading sequentially.', describe_source(backend.source))
+        frames.clear()
+        mvs.clear()
+        kinds.clear()
+        tail.clear()
         sequential()
     return frames, mvs, kinds
 
