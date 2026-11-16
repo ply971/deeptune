@@ -159,9 +159,8 @@ and screen-reader support remain limited by Dear PyGui.
   or by a frame of another video, and label videos with your own class names, with no training
   (`search_videos.py`, SigLIP). *Your library*: the index folder, the results folder (blank: a new folder under
   the index), the model and device. *1. Add videos to the index*: files or folders, one per line; only new or
-  changed videos are processed, deleted ones leave the index; a SigLIP feature cache can be added without
-  decoding. *2. Find moments*: the results show one picture per moment with its time, score and (for a
-  description) the model's match probability, and **Show in Analyse Video** opens the moment in that page's
+  changed videos are processed, deleted ones leave the index. *2. Find moments*: the results show one picture per
+  moment with its time, score and (for a description) the model's approximate match probability, and **Show in Analyse Video** opens the moment in that page's
   preview. *3. Label videos without training*: each video gets the given class names ranked. Results are model
   output, not checked.
 

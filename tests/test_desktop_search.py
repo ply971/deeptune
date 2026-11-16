@@ -43,14 +43,12 @@ def searched(library, tmp_path):
 
 
 # --- checks ---------------------------------------------------------------------------------------------------------
-def test_adding_needs_videos_that_exist_or_a_feature_cache(tmp_path, library):
+def test_adding_needs_videos_that_exist(tmp_path, library):
     assert tools.validate_tool(_cfg('search_build', index=str(tmp_path / 'i'))) == [
-        'Add at least one video or folder (or a SigLIP feature cache).']
+        'Add at least one video or folder.']
     assert tools.validate_tool(_cfg('search_build', index=str(tmp_path / 'i'), add=[str(library)])) == []
     found = tools.validate_tool(_cfg('search_build', index=str(tmp_path / 'i'), add=[str(tmp_path / 'nope')]))
     assert found == [f'Not found: {tmp_path / "nope"}']
-    found = tools.validate_tool(_cfg('search_build', index=str(tmp_path / 'i'), from_feature_cache=str(library)))
-    assert found == [f'{library} is not a feature cache (no features.json).']
     assert tools.validate_tool(_cfg('search_build', add=[str(library)])) == ['Index folder is required.']
 
 
@@ -173,6 +171,27 @@ def test_the_page_draws_a_picture_and_a_show_button_per_moment(ui, searched, mon
     assert dpg.get_value('nav_analyse') and dpg.is_item_shown('page_analyse')
     pages.render_search(out)  # drawn again: the old pictures are replaced, not duplicated
     assert dpg.does_item_exist(pages.SEARCH_THUMB.format(0))
+
+
+def test_pictures_after_a_moment_without_one_are_replaced_too(ui, searched):
+    app, pages, _, _ = ui
+    dpg = app.dpg
+    import search_videos
+    idx, _ = searched
+    out = idx.parent / 'loose'  # strictness 0: every video's frames count, so two moments with pictures
+    search_videos.run(['--index', str(idx), '--text', 'red', '--strictness', '0', '--smooth', '1', '--out', str(out)],
+                      embedder_factory=lambda name: ColourEmbedder())
+    data = json.loads((out / 'search_results.json').read_text(encoding='utf-8'))
+    assert len(data['moments']) >= 2
+    first = out / data['moments'][0]['thumbnail']
+    hidden = first.with_name('hidden.jpg')
+    first.rename(hidden)  # moment 1 has no picture now; moment 2 still has one
+    pages.render_search(out)
+    assert not dpg.does_item_exist(pages.SEARCH_THUMB.format(0)) and dpg.does_item_exist(pages.SEARCH_THUMB.format(1))
+    hidden.rename(first)
+    pages.render_search(out)  # tag 1 is made again: it must have been deleted first, or the picture is lost
+    shown = [t for t in _walk(dpg, pages.RESULTS['search']) if dpg.get_item_type(t) == 'mvAppItemType::mvImage']
+    assert len(shown) == len(data['moments'])
 
 
 def _walk(dpg, item):

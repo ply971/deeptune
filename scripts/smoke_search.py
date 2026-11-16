@@ -6,7 +6,8 @@ and zero-shot labels name three single-colour videos. Needs the SigLIP weights o
 
 Synthetic videos (25 fps, 256x256): A is grey for 4 s, red for 3 s, grey for 4 s; B is all green; C all blue.
 Gates: the text "a red image" puts its best moment inside A's red part (3.5-7.5 s, allowing the 1 s sample grid),
-an example frame of A's red part does the same, and the labels red/green/blue are right for A, B and C. Prints
+an example frame of A's red part does the same, and the labels green/blue are right for B and C (A is mostly
+grey, so its label is printed, not gated). Prints
 the timings and, on a GPU, the peak memory.
 """
 from __future__ import annotations

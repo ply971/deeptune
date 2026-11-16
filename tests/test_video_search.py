@@ -285,48 +285,6 @@ def test_class_names_come_from_a_string_or_a_file(tmp_path):
         vs.read_classes()
 
 
-# --------------------------------------------------------------------------- feature cache import
-
-def make_cache(root, backbone='siglip', token_grid=None, weights='google/siglip-so400m-patch14-384'):
-    rgb = root / 'rgb'
-    rgb.mkdir(parents=True)
-    (root / 'features.json').write_text(json.dumps({'streams': {'rgb': {
-        'config': {'backbone': backbone}, 'dim': 4, 'token_grid': token_grid}}}), encoding='utf-8')
-    emb = np.eye(4, dtype=np.float16)[:3] * 7
-    np.save(rgb / 'v_X_g01_c01.npy', emb)
-    (rgb / 'v_X_g01_c01.json').write_text(json.dumps({
-        'source': str(root / 'v_X_g01_c01.avi'), 'source_fingerprint': 'abc', 'fps': 25.0, 'start_frame': 0,
-        'snippet_frames': 8, 'stride': 64, 'duration_sec': 6.56, 'weights': weights}), encoding='utf-8')
-    return root
-
-
-def test_a_siglip_feature_cache_is_imported_without_decoding_videos(tmp_path):
-    cache = make_cache(tmp_path / 'cache')
-    index = vs.SearchIndex.create(tmp_path / 'index', dict(ColourEmbedder().info(),
-                                                           name='google/siglip-so400m-patch14-384'), 1.0)
-    summary = vs.import_feature_cache(cache, index, log=lambda m: None)
-    assert summary == {'added': 1, 'failed': 0}
-    rec = index.records[0]
-    times, emb = index.load(rec.video_id)
-    np.testing.assert_allclose(times, [4 / 25, 68 / 25, 132 / 25], atol=1e-5)  # snippet centres
-    np.testing.assert_allclose(emb, np.eye(4)[:3], atol=1e-3)  # normalised
-    assert rec.duration_sec == pytest.approx(6.56)
-
-
-def test_a_cache_from_another_backbone_or_of_tokens_is_refused(tmp_path):
-    info = dict(ColourEmbedder().info(), name='google/siglip-so400m-patch14-384')
-    with pytest.raises(ValueError, match='backbone'):
-        vs.import_feature_cache(make_cache(tmp_path / 'c1', backbone='vjepa2_vitl'),
-                                vs.SearchIndex.create(tmp_path / 'i1', info, 1.0))
-    with pytest.raises(ValueError, match='token'):
-        vs.import_feature_cache(make_cache(tmp_path / 'c2', token_grid=[2, 2, 2]),
-                                vs.SearchIndex.create(tmp_path / 'i2', info, 1.0))
-    index = vs.SearchIndex.create(tmp_path / 'i3', info, 1.0)
-    summary = vs.import_feature_cache(make_cache(tmp_path / 'c3', weights='google/other-siglip'), index,
-                                      log=lambda m: None)
-    assert summary['failed'] == 1 and not index.records
-
-
 # --------------------------------------------------------------------------- the real SigLIP code path (tiny)
 
 @pytest.fixture(scope='module')
@@ -417,6 +375,7 @@ def test_cli_builds_an_index_searches_by_text_and_by_example_and_labels(library,
     (['--classes', 'x'], 'two classes'),
     (['--classes', 'x,x'], 'unique'),
     (['--classes', 'x,y', '--templates', 'no braces'], 'templates'),
+    (['--classes', 'x,y', '--templates', '{}', 'no braces'], 'templates'),  # each one, not just one of them
     (['--text', 'a'], 'no index'),
     (['--image', 'missing.jpg'], 'not found'),
     (['--add', 'missing-folder'], 'not found'),
@@ -431,6 +390,19 @@ def test_cli_argument_mistakes_fail_before_any_model_loads(tmp_path, capsys, arg
         search_videos.run(['--index', str(tmp_path / 'idx'), *argv], embedder_factory=factory)
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_another_frame_rate_for_an_existing_index_fails_before_the_model_loads(tmp_path, capsys):
+    import search_videos
+    vs.SearchIndex.create(tmp_path / 'idx', ColourEmbedder().info(), 1.0).save()
+    (tmp_path / 'v').mkdir()
+
+    def factory(name):
+        raise AssertionError('the model must not load')
+    with pytest.raises(SystemExit) as exc:
+        search_videos.run(['--index', str(tmp_path / 'idx'), '--add', str(tmp_path / 'v'), '--sample_fps', '2'],
+                          embedder_factory=factory)
+    assert exc.value.code == 2 and 'samples 1.0 frames per second' in capsys.readouterr().err
 
 
 def test_the_search_core_does_not_import_torch():

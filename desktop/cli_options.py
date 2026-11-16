@@ -988,8 +988,6 @@ SEARCH_BUILD_OPTIONS = (
     Opt('--add', LINES, 'Videos or folders to add', 'One file or folder per line. Only new or changed videos are '
         'embedded; deleted ones leave the index.', (), browse='folder'),
     Opt('--recursive', BOOL, 'Include subfolders', '', False),
-    Opt('--from_feature_cache', TEXT, 'Or add a SigLIP feature cache', 'A folder made by Feature extraction with the '
-        'siglip backbone: added without decoding any video.', None, browse='folder'),
     Opt('--sample_fps', FLOAT, 'Frames per second', 'Embedded per second of video (default 1). Fixed once the index '
         'exists.', 1.0),
     Opt('--batch_size', INT, 'Batch size', 'Frames per model call (default 16). Lower it if memory runs out.', 16),

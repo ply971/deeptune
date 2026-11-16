@@ -1,11 +1,12 @@
 """SigLIP image and text embeddings for video search (feature F1).
 
 Images are prepared exactly as DeepTune's SigLIP frame backbone prepares them (``SiglipClipTransform``: the
-checkpoint's resize, antialiased, mean and std 0.5), so an index built here and a feature cache from
-``extract_features.py --model_version siglip`` hold the same embeddings (``vision_model(...).pooler_output``).
+checkpoint's resize, antialiased, mean and std 0.5). The embedding is the pooled one
+(``vision_model(...).pooler_output``, what the text tower is trained against), not the patch-token mean that a
+DeepTune feature cache (``extract_features.py --model_version siglip``) stores.
 Text is padded to the checkpoint's 64 tokens, as SigLIP was trained (padding='max_length').
 
-Weights: ``google/siglip-so400m-patch14-384`` (Apache-2.0), the copy the images modality and the feature cache use.
+Weights: ``google/siglip-so400m-patch14-384`` (Apache-2.0), the copy the images modality uses.
 They load from a local folder or the Hugging Face cache; nothing is downloaded unless ``allow_download``.
 """
 from __future__ import annotations

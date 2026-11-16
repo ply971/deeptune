@@ -764,14 +764,12 @@ def _index_issues(cfg: ToolConfig) -> list[str]:
 
 def _search_build_issues(cfg: ToolConfig) -> list[str]:
     issues = []
-    add, cache = [a for a in cfg.get('add') if str(a).strip()], cfg.get('from_feature_cache')
-    if not add and not cache:
-        issues.append('Add at least one video or folder (or a SigLIP feature cache).')
+    add = [a for a in cfg.get('add') if str(a).strip()]
+    if not add:
+        issues.append('Add at least one video or folder.')
     for item in add:
         if not Path(item).expanduser().exists():
             issues.append(f'Not found: {item}')
-    if cache and not (Path(cache).expanduser() / 'features.json').is_file():
-        issues.append(f'{cache} is not a feature cache (no features.json).')
     if not cfg.get('sample_fps') > 0:
         issues.append('Frames per second must be above 0.')
     return issues + _at_least(cfg, ['batch_size'])
@@ -883,7 +881,7 @@ def search_sections(out_dir: Path) -> list[Section]:
         sections.append(Section(f"Zero-shot labels for {len(table)} video(s): {', '.join(_list(labels.get('classes')))}",
                                 table=table[keep] if keep else table, path=out_dir / 'labels.json',
                                 notes=['share: how the given classes compare with each other for that video (they sum '
-                                       'to 1, so it is high even when no class fits); match_prob: SigLIP\'s own '
+                                       'to 1, so it is high even when no class fits); match_prob: SigLIP\'s approximate '
                                        'probability that the best class matches. Model output, not checked labels.']))
     data, moments = read_search_results(out_dir)
     if data:

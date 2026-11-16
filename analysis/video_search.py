@@ -291,47 +291,6 @@ def build_index(videos: Sequence, index: SearchIndex, embedder, batch_size: int 
     return summary
 
 
-def import_feature_cache(cache_dir, index: SearchIndex, expected_backbone: str = 'siglip',
-                         log: Callable[[str], None] = print) -> dict:
-    """Add a DeepTune feature cache (``extract_features.py``) to an index without decoding any video. Each cached
-    snippet embedding (the mean of its frames' SigLIP image embeddings) becomes one sample, timed at the snippet's
-    centre. Only an ``rgb`` cache of ``expected_backbone`` is accepted."""
-    cache_dir = Path(cache_dir)
-    meta_path = cache_dir / 'features.json'
-    if not meta_path.is_file():
-        raise FileNotFoundError(f'{cache_dir} is not a DeepTune feature cache (no features.json)')
-    stream = json.loads(meta_path.read_text(encoding='utf-8')).get('streams', {}).get('rgb')
-    if not stream:
-        raise ValueError(f'{cache_dir}: the cache has no rgb stream')
-    backbone = stream['config'].get('backbone')
-    if backbone != expected_backbone:
-        raise ValueError(f'{cache_dir}: cached with backbone {backbone!r}, but this index uses {expected_backbone!r}')
-    if stream.get('token_grid'):
-        raise ValueError(f'{cache_dir}: a token-grid cache holds patch tokens, not image embeddings')
-    summary = {'added': 0, 'failed': 0}
-    for js in sorted((cache_dir / 'rgb').glob('*.json')):
-        try:
-            info = json.loads(js.read_text(encoding='utf-8'))
-            weights = info.get('weights')
-            want = index.meta['model'].get('name')
-            if weights and want and Path(str(want)).name != Path(str(weights)).name and want != weights:
-                raise ValueError(f'cached with weights {weights!r}, the index uses {want!r}')
-            emb = np.load(js.with_suffix('.npy')).astype(np.float32)
-            fps = float(info['fps'])
-            starts = info['start_frame'] + np.arange(len(emb)) * info['stride']
-            times = (starts + info['snippet_frames'] / 2.0) / fps
-            source = info['source']
-            index.add(source, f'feature-cache:{info.get("source_fingerprint", "")}', times, emb, float(info['duration_sec']))
-            summary['added'] += 1
-        except Exception as exc:
-            index.meta['failed'][str(js)] = f'{type(exc).__name__}: {exc}'
-            summary['failed'] += 1
-    index.meta.setdefault('sources', []).append({'feature_cache': str(cache_dir)})
-    index.save()
-    log(f'imported {summary["added"]} videos from {cache_dir} ({summary["failed"]} failed)')
-    return summary
-
-
 # --------------------------------------------------------------------------- searching
 
 @dataclass
@@ -380,7 +339,9 @@ def search(index: SearchIndex, query: np.ndarray, top_k: int = 20, strictness: f
     The cut is relative to this query over the whole index: a sample is a hit when its smoothed similarity is at
     least ``median + strictness * (best - median)`` (median and best over every indexed sample). So ``strictness``
     0 keeps everything above the typical frame and 1 only the single best; it does not say the match is good in
-    absolute terms. For text, ``match_prob`` (SigLIP's own sigmoid) does. Hits closer than ``max_gap_sec`` join.
+    absolute terms. For text, ``match_prob`` (SigLIP's sigmoid on the smoothed peak similarity) approximately does;
+    it is not a calibrated probability. Adding unrelated videos moves the median, so it can change the moments
+    listed for one video. Hits closer than ``max_gap_sec`` join.
     """
     if not 0.0 <= strictness <= 1.0:
         raise ValueError('strictness must be between 0 and 1')
@@ -425,7 +386,8 @@ def zero_shot_labels(index: SearchIndex, embedder, classes: Sequence[str],
                      templates: Sequence[str] = DEFAULT_TEMPLATES, top: int = 3) -> list[dict]:
     """Rank ``classes`` for every indexed video: the video's mean frame embedding against the mean prompt embedding
     of each class (prompts from :func:`class_phrase` and ``templates``). ``share`` is a softmax over the classes
-    given (it only compares them with each other); ``match_prob`` is SigLIP's sigmoid for the best class."""
+    given (it only compares them with each other); ``match_prob`` is SigLIP's sigmoid for the best class on the
+    renormalised mean embedding, which raises the cosine, so it is approximate."""
     classes = [c for c in classes if str(c).strip()]
     if len(classes) < 2:
         raise ValueError('give at least two classes')

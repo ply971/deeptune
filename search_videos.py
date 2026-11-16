@@ -12,11 +12,10 @@ Examples::
     python search_videos.py --index runs/my-index --classes "cooking,cycling,swimming" --out runs/labels
 
 Re-running ``--add`` embeds only new or changed files and drops files that were deleted (unless ``--no_prune``).
-A DeepTune SigLIP feature cache can be added without decoding any video (``--from_feature_cache``).
 
 Scores: ``score`` is the cosine similarity between the query and the frame (higher is closer). Moments are the
 frames that stand out for this query over the whole index (``--strictness``), so a query that matches nothing still
-returns its closest frames; for text, ``match_prob`` is SigLIP's own match probability and says how good the best
+returns its closest frames; for text, ``match_prob`` is SigLIP's approximate match probability and says how good the best
 match is in absolute terms. These are model outputs, not checked results.
 
 Writes to ``--out``: ``search_results.csv`` / ``.json`` and ``thumbnails/`` (one frame per moment), or ``labels.csv``
@@ -34,7 +33,7 @@ from pathlib import Path
 
 from analysis import video_search as vs
 
-ACTIONS = ('--add', '--from_feature_cache', '--text', '--image', '--video', '--classes', '--classes_file')
+ACTIONS = ('--add', '--text', '--image', '--video', '--classes', '--classes_file')
 
 
 def get_parser() -> argparse.ArgumentParser:
@@ -47,8 +46,6 @@ def get_parser() -> argparse.ArgumentParser:
     g.add_argument('--add', type=str, nargs='+', default=None,
                    help='Video files and/or folders to add. Only new or changed files are embedded.')
     g.add_argument('--recursive', action='store_true', help='With --add: also look in subfolders.')
-    g.add_argument('--from_feature_cache', type=str, default=None,
-                   help='Add a DeepTune SigLIP feature cache folder (extract_features.py) without decoding videos.')
     g.add_argument('--sample_fps', type=float, default=1.0,
                    help='Frames embedded per second of video when building (default 1). Fixed for an index.')
     g.add_argument('--batch_size', type=int, default=16, help='Frames per model call (default 16).')
@@ -94,7 +91,7 @@ def check_args(p: argparse.ArgumentParser, args) -> None:
     """Every check that needs no model or video, so mistakes fail in a second."""
     queries = [n for n in ('text', 'image', 'video') if getattr(args, n) is not None]
     labels = args.classes is not None or args.classes_file is not None
-    if not (args.add or args.from_feature_cache or queries or labels):
+    if not (args.add or queries or labels):
         p.error(f'nothing to do: give one of {", ".join(ACTIONS)}')
     if len(queries) + int(labels) > 1:
         p.error('give one search per run: --text, --image, --video, or --classes/--classes_file')
@@ -113,8 +110,6 @@ def check_args(p: argparse.ArgumentParser, args) -> None:
     for item in args.add or []:
         if not Path(item).exists():
             p.error(f'--add: not found: {item}')
-    if args.from_feature_cache and not (Path(args.from_feature_cache) / 'features.json').is_file():
-        p.error(f'--from_feature_cache: {args.from_feature_cache} has no features.json')
     if not args.sample_fps > 0:
         p.error('--sample_fps must be > 0')
     if args.batch_size < 1:
@@ -127,7 +122,7 @@ def check_args(p: argparse.ArgumentParser, args) -> None:
         p.error('--smooth must be an odd number >= 1')
     if args.max_gap_sec < 0:
         p.error('--max_gap_sec must be >= 0')
-    if not any('{}' in t for t in args.templates):
+    if not all('{}' in t for t in args.templates):
         p.error('--templates: each template needs {} for the class phrase')
     if labels:
         try:
@@ -138,7 +133,16 @@ def check_args(p: argparse.ArgumentParser, args) -> None:
             p.error('give at least two classes')
         if len(set(classes)) != len(classes):
             p.error('class names must be unique')
-    if not (args.add or args.from_feature_cache) and not (Path(args.index) / vs.INDEX_FILE).is_file():
+    index_file = Path(args.index) / vs.INDEX_FILE
+    if args.add and index_file.is_file():
+        try:
+            have = float(json.loads(index_file.read_text(encoding='utf-8'))['sample_fps'])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            p.error(f'--index: cannot read {index_file}: {exc}')
+        if abs(have - args.sample_fps) > 1e-9:
+            p.error(f'--sample_fps: this index samples {have} frames per second, not {args.sample_fps}; '
+                    'use a new index folder to change it')
+    if not args.add and not (Path(args.index) / vs.INDEX_FILE).is_file():
         p.error(f'--index: no index in {args.index}; build one with --add first')
     if args.device == 'cuda':
         import torch
@@ -185,18 +189,14 @@ def run(argv=None, embedder_factory=None) -> dict:
         existing.check_model(info)
     report: dict = {'index': str(index_dir.resolve())}
 
-    if args.add or args.from_feature_cache:
+    if args.add:
         index = vs.SearchIndex.open_or_create(index_dir, info, args.sample_fps)
-        if args.from_feature_cache:
-            report['import'] = vs.import_feature_cache(args.from_feature_cache, index,
-                                                       expected_backbone=info.get('family', 'siglip'))
-        if args.add:
-            videos = vs.list_videos(args.add, recursive=args.recursive)
-            print(f'{len(videos)} video file(s) found')
-            report['build'] = vs.build_index(videos, index, embedder, batch_size=args.batch_size,
-                                             prune=not args.no_prune)
-            print(f"added {report['build']['added']}, unchanged {report['build']['skipped']}, "
-                  f"failed {report['build']['failed']}, removed {report['build']['pruned']}")
+        videos = vs.list_videos(args.add, recursive=args.recursive)
+        print(f'{len(videos)} video file(s) found')
+        report['build'] = vs.build_index(videos, index, embedder, batch_size=args.batch_size,
+                                         prune=not args.no_prune)
+        print(f"added {report['build']['added']}, unchanged {report['build']['skipped']}, "
+              f"failed {report['build']['failed']}, removed {report['build']['pruned']}")
         existing = index
     index = existing
     report['videos_in_index'] = len(index.meta['videos'])

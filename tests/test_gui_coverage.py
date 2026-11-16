@@ -247,8 +247,6 @@ class Studio:
         writer.release()
         self.clip = t / 'videos' / 'clip.mp4'
         cv2.imwrite(str(t / 'example.jpg'), np.full((16, 16, 3), 128, dtype=np.uint8))
-        (t / 'siglip_cache').mkdir()
-        (t / 'siglip_cache' / 'features.json').write_text('{}', encoding='utf-8')
         (t / 'search_ready').mkdir()
         (t / 'search_ready' / 'index.json').write_text('{}', encoding='utf-8')
         (t / 'classes.txt').write_text('cooking' + chr(10) + 'cycling' + chr(10), encoding='utf-8')
@@ -293,7 +291,7 @@ class Studio:
             ('study_grouper_leakage.py', 'test_df'): str(t / 'rows.csv'),
             # F1: paths the Search Videos cards check for, two classes, templates with {}
             ('search_videos.py', 'index'): str(t / 'search_index'), ('search_videos.py', 'out'): str(t / 'search_out'),
-            ('search_videos.py', 'add'): [str(t / 'videos')], ('search_videos.py', 'from_feature_cache'): str(t / 'siglip_cache'),
+            ('search_videos.py', 'add'): [str(t / 'videos')],
             ('search_videos.py', 'image'): str(t / 'example.jpg'), ('search_videos.py', 'video'): str(self.clip),
             ('search_videos.py', 'classes'): 'cooking,cycling', ('search_videos.py', 'classes_file'): str(t / 'classes.txt'),
             ('search_videos.py', 'templates'): ['a photo of {}.', '{}'], ('search_videos.py', 'smooth'): 5,

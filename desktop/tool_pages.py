@@ -83,6 +83,7 @@ COMMAND_TAG = {'select_model': 'select_command', 'ensemble': 'ensemble_command',
                                                        *tools.EVALUATE_TOOLS, *tools.SEARCH_TOOLS)}}
 SEARCH_BUTTON = {'search_build': 'Add to index', 'search_query': 'Search', 'search_labels': 'Label videos'}
 SEARCH_THUMB = 'search_thumb_{}'  # static textures of the moments shown
+_search_textures: list = []  # the ones made by the last render_search, deleted before the next
 
 
 @dataclass
@@ -388,7 +389,7 @@ def start_search(tool: str) -> bool:
 
 
 def _show_moment(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
-    """Open the moment in Analyse Video's preview at its best frame."""
+    """Open the moment in Analyse Video's preview at its start."""
     from desktop import analyse_page
     path, seconds = user_data
     nav = 'nav_analyse'
@@ -408,10 +409,10 @@ def render_search(out: Path) -> None:
     container, colors = RESULTS['search'], _colors()
     render_sections(container, tools.search_sections(out), colors, f'Nothing to show yet in {out}.')
     _, moments = tools.read_search_results(out)
-    for i in range(500):
-        if not dpg.does_item_exist(SEARCH_THUMB.format(i)):
-            break
-        dpg.delete_item(SEARCH_THUMB.format(i))
+    while _search_textures:  # every one made last time, even after a moment that had no picture
+        tag = _search_textures.pop()
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
     for i, m in enumerate(moments):
         with ui.group(horizontal=True, parent=container):
             shown = False
@@ -419,6 +420,7 @@ def render_search(out: Path) -> None:
                 try:
                     width, height, _, data = dpg.load_image(str(m.thumbnail))
                     dpg.add_static_texture(width, height, data, tag=SEARCH_THUMB.format(i), parent='preview_textures')
+                    _search_textures.append(SEARCH_THUMB.format(i))
                     scale = min(1.0, 160 / max(width, height))
                     dpg.add_image(SEARCH_THUMB.format(i), width=round(width * scale), height=round(height * scale))
                     shown = True
@@ -599,7 +601,7 @@ def build(shell) -> None:
         dpg.add_spacer(height=10)
         cards = (('search_build', '1. ADD VIDEOS TO THE INDEX', co.SEARCH_BUILD_OPTIONS,
                   'One frame per second is turned into numbers the search compares. Do this once per folder; later only '
-                  'new or changed videos are processed. About a second per minute of video on a GPU.'),
+                  'new or changed videos are processed.'),
                  ('search_query', '2. FIND MOMENTS', co.SEARCH_QUERY_OPTIONS,
                   'Describe what you are looking for, or give an example picture or a frame of a video.'),
                  ('search_labels', '3. LABEL VIDEOS WITHOUT TRAINING', co.SEARCH_LABEL_OPTIONS,
