@@ -139,6 +139,10 @@ and screen-reader support remain limited by Dear PyGui.
 - **Evaluate & Benchmarks** (G2) - one block per tool, each with every flag, its own button and its
   reproducible command; one job at a time, with Stop, the live log and a results view that reads the chosen
   tool's output folder.
+  - *Export events from many videos*: **Export events** (`export_events.py`): the events of a timeline run (Test
+    page, Timeline on a folder), a search or a label project as one table, summaries per label and per video, and
+    optionally one MP4 per event. **Events from** has Folder and File buttons (a label project is a .json file); an
+    output folder an earlier export used needs **Replace an earlier export there**.
   - *Score finished runs*: **Localisation report** (`evaluators/video/localization_report.py`: detection mAP at
     tIoU 0.1-0.9, per-class AP and boundary error of predicted segments against ground truth); **Evaluation
     report** (`evaluators/video/report.py` on an `eval_output_*` folder: grouped bootstrap intervals,
@@ -271,6 +275,16 @@ clip classifier is never used for tracking, segmenting or asking.
   every video, and the page says so. It cannot tell when a video shows something the
   model never trained on. Otherwise the page says it is not available and why, and
   withholds the number if the error model was fitted on a different number of clips.
+
+**Chapters** splits the loaded video where its scene changes. It lists each chapter with a **Go** button that
+plays the video from there, and shows a summary sheet with one thumbnail per chapter. No model and no download are
+needed. It finds cuts between shots whose colours differ; slide changes and black-and-white footage are likely to be
+missed. Give it a timeline run of the same video to name each chapter by what your model saw.
+
+Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
+over each frame the model saw (Grad-CAM, or gradient x input for transformer and two-stream models), a curve of how much the
+answer drops when each frame is hidden, and a check against a randomly re-initialised copy of the model. A failed
+check is shown as a warning. **Play heatmap video** plays the heatmap frames in the page's player.
 
 The model is rebuilt from the settings recorded next to the checkpoint. Predict refuses
 to start when the checkpoint is missing, when the run did not record its model version,

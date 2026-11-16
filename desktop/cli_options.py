@@ -40,7 +40,7 @@ class Opt:
     required: bool = False  # always emitted
     remainder: bool = False  # argparse.REMAINDER: emitted last, words as given
     hidden: bool = False  # no widget of its own: a button sets it (e.g. select_model.py --dry_run)
-    browse: str = ''  # 'file' or 'folder': the widget gets a Browse button
+    browse: str = ''  # 'file' or 'folder': the widget gets a Browse button; 'both': one for a folder, one for a file
     repeat: bool = False  # argparse action='append': the flag is repeated before each word
 
     @property
@@ -462,7 +462,22 @@ TIMELINE_OPTIONS = (
         'mAP and boundary error.', None, (), S_TIMELINE, browse='file'),
 )
 TIMELINE_ONLY_KEYS = tuple(opt.key for opt in TIMELINE_OPTIONS if opt.key != 'timeline')
-INFER_OPTIONS = INFER_OPTIONS + TIMELINE_OPTIONS
+# Explanations (infer.py --explain, explain/): the other explain flags only apply when it is on.
+S_EXPLAIN = 'Explain: where and when the model looked'
+EXPLAIN_OPTIONS = (
+    Opt('--explain', BOOL, 'Explain the first videos', 'Video classification: heatmaps over the frames the model saw '
+        '(Grad-CAM; gradient x input for transformer backbones) and how much the predicted class drops when each frame '
+        'is hidden. Written to explanations/ in the output folder. Shows what the output depends on, not that it is right.',
+        False, (), S_EXPLAIN),
+    Opt('--explain_max', INT, 'Videos to explain', 'The first this many videos (each takes a few model passes).', 3, (),
+        S_EXPLAIN),
+    Opt('--explain_window', INT, 'Frames hidden at once', 'For the importance over time.', 1, (), S_EXPLAIN),
+    Opt('--explain_sanity', BOOL, 'Check the heatmaps against random weights', 'Also explain a randomly re-initialised '
+        'copy of the model: its heatmap must differ from the real one (rank correlation below 0.5), or the heatmap '
+        'shows the picture, not what the model learned.', False, (), S_EXPLAIN),
+)
+EXPLAIN_ONLY_KEYS = tuple(opt.key for opt in EXPLAIN_OPTIONS if opt.key != 'explain')
+INFER_OPTIONS = INFER_OPTIONS + TIMELINE_OPTIONS + EXPLAIN_OPTIONS
 # With --ensemble, infer.py refuses every other flag (infer.ENSEMBLE_FLAGS).
 INFER_ENSEMBLE_KEYS = ('accept_weights_licence', 'allow_unverified_labels', 'ensemble')
 MODEL_OVERRIDE_KEYS = tuple(opt.key for opt in INFER_OPTIONS if opt.section == S_MODEL_OVERRIDE)
@@ -713,6 +728,18 @@ SEGMENT_OPTIONS = (
         SEG_MORE),
 )
 
+# chapters.py (E1): the Analyse page's Chapters card. --video and --out come from the page.
+CHAPTER_OPTIONS = (
+    Opt('--sample_fps', FLOAT, 'Frames compared per second', 'Cuts are then placed on the exact frame. More is slower '
+        'and finds very short scenes.', 2.0),
+    Opt('--threshold', OPT_FLOAT, 'Change that counts as a cut (0-1)', 'Blank: automatic, from the video\'s own changes. '
+        'Lower finds more chapters.', None),
+    Opt('--min_chapter_sec', FLOAT, 'Shortest chapter (s)', 'Weaker cuts closer than this to a stronger one are dropped.',
+        2.0),
+    Opt('--timeline', TEXT, 'Label with a timeline run (optional)', 'A timeline run of this video (Test page, "Analyse '
+        'each video as a timeline"): each chapter gets the class your model predicted for most of it.', None,
+        browse='folder'),
+)
 # ---------------------------------------------------------------------------------------------------------------------
 # ask.py (Analyse Video page, Ask card, V1d). The question, frames, window and model are the card's own controls.
 # ---------------------------------------------------------------------------------------------------------------------
@@ -798,6 +825,27 @@ LOCALIZATION_OPTIONS = (
     Opt('--uncertainty_column', TEXT, 'Uncertainty column', 'Column of the predictions with a per-segment uncertainty '
         'in [0, 1]: also checks it against the false positives. Blank: no check.'),
     Opt('--split', TEXT, 'Name of these rows', 'Recorded with the uncertainty check (default validation).', 'validation'),
+)
+
+# F4: export_events.py (Evaluate & Benchmarks page)
+EXPORT_EVENTS_OPTIONS = (
+    Opt('--source', TEXT, 'Events from', 'A timeline run folder (Test page, --timeline on a folder of videos), a search '
+        'results folder (Search Videos) or a label project file (.json, Label Videos).', None, required=True,
+        browse='both'),
+    Opt('--out', TEXT, 'Output folder', 'events.csv, the summaries, export.json and clips/ go here.', None,
+        required=True, browse='folder'),
+    Opt('--overwrite', BOOL, 'Replace an earlier export there', 'Removes its tables and clips/ first. Without it, a '
+        'folder an export already used is refused (old clips would point at the wrong events).', False),
+    Opt('--labels', WORDS, 'Only these labels', 'Blank: every label.', ()),
+    Opt('--skip_labels', WORDS, 'Leave out these labels', 'e.g. Background', ()),
+    Opt('--min_score', OPT_FLOAT, 'Minimum score', 'Timeline confidence or search similarity. Blank: no floor (a label '
+        'project has no scores).', None),
+    Opt('--min_duration_sec', FLOAT, 'Minimum length (s)', 'Leave out shorter events.', 0.0),
+    Opt('--clips', BOOL, 'Cut one MP4 per event', 'No sound; frames by presentation time, so variable-frame-rate '
+        'videos are cut right.', False),
+    Opt('--pad_sec', FLOAT, 'Padding (s)', 'Added before and after each clip.', 0.0),
+    Opt('--max_clips', INT, 'At most this many clips', 'The first events, in video and time order (default 200).', 200),
+    Opt('--max_side', INT, 'Shrink clips to (px)', 'Longer side at most this; 0 keeps the size.', 0),
 )
 
 # evaluators/video/abstention_fit.py

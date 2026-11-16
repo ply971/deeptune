@@ -287,7 +287,8 @@ class HubVideoModel(nn.Module):
         return self
 
     def token_grid(self, x: torch.Tensor) -> torch.Tensor:
-        if self._encoder_is_fixed():
+        # explain/video_saliency sets keep_input_gradients while it explains: gradients must reach the input then
+        if self._encoder_is_fixed() and not getattr(self, 'keep_input_gradients', False):
             with torch.no_grad():
                 return encoder_token_grid(self.model, self.version, x)
         return encoder_token_grid(self.model, self.version, x)

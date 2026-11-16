@@ -35,7 +35,7 @@ PREFIX = {'select_model': 'sel', 'ensemble': 'ens', 'extract_features': 'feat', 
           'analyse_embeddings': 'emb', 'localization_report': 'loc', 'eval_report': 'evrep', 'abstention_fit': 'absfit',
           'run_motion_benchmark': 'motion', 'timeline_untrimmed': 'tlx', 'benchmark_mot17_botsort': 'motpub',
           'benchmark_mot17_e2e': 'mote2e', 'train_cat_detector': 'cat', 'study_grouper_leakage': 'grp',
-          **{tool: 'srch' for tool in tools.SEARCH_TOOLS}}  # F1: one prefix; each card holds different flags
+          'export_events': 'exev', **{tool: 'srch' for tool in tools.SEARCH_TOOLS}}  # F1: one prefix; each card holds different flags
 PAGE = {'select_model': 'select', 'ensemble': 'ensemble', 'extract_features': 'features', 'train_feature_head': 'features',
         'analyse_embeddings': 'features', **{tool: 'evaluate' for tool in tools.EVALUATE_TOOLS},
         **{tool: 'search' for tool in tools.SEARCH_TOOLS}}
@@ -47,6 +47,9 @@ RESULTS = {'select': 'select_results_container', 'ensemble': 'ensemble_results_c
 
 # G2: the Evaluate & Benchmarks page. Cards group the tools; each tool has its own collapsible block.
 EVALUATE_GROUPS = (
+    ('EXPORT EVENTS FROM MANY VIDEOS', 'Run a trained model over a folder first (Test page, Timeline on a folder of '
+                                       'videos), or use a search or a label project: one table of what happens when, '
+                                       'summaries, and one MP4 per event.', ('export_events',)),
     ('SCORE FINISHED RUNS', 'Read what a run already wrote; nothing is trained (Abstention fit runs the model once on '
                             'the calibration rows).', ('localization_report', 'eval_report', 'abstention_fit')),
     ('BENCHMARKS AND EXPERIMENTS', 'These train models or run detectors, usually on the GPU, for minutes to hours. Close '
@@ -55,6 +58,9 @@ EVALUATE_GROUPS = (
       'study_grouper_leakage')),
 )
 EVALUATE_INTRO = {
+    'export_events': 'events.csv (every event with its video, times, score and clip), summary_by_label.csv, '
+                     'summary_by_video.csv (seconds and share of each label per video). Timeline and search events '
+                     'are model output; the events of a label project are yours.',
     'localization_report': 'Detection mAP at tIoU 0.1-0.9, per-class AP and boundary error of predicted segments (e.g. '
                            'an infer.py --timeline run) against ground-truth segments.',
     'eval_report': "Metrics with bootstrap intervals over groups, calibration and a chance row for one evaluation "
@@ -74,7 +80,7 @@ EVALUATE_INTRO = {
     'study_grouper_leakage': 'Does --grouper stop leakage? The same probe trains on a grouped and on a random validation '
                              'split of the same rows (cached features); both are scored on a group-disjoint test list.',
 }
-EVALUATE_BUTTON = {'localization_report': 'Score segments', 'eval_report': 'Write report', 'abstention_fit': 'Fit rule',
+EVALUATE_BUTTON = {'export_events': 'Export', 'localization_report': 'Score segments', 'eval_report': 'Write report', 'abstention_fit': 'Fit rule',
                    'run_motion_benchmark': 'Run benchmark', 'timeline_untrimmed': 'Run experiment',
                    'benchmark_mot17_botsort': 'Run benchmark', 'benchmark_mot17_e2e': 'Run benchmark',
                    'train_cat_detector': 'Train', 'study_grouper_leakage': 'Run study'}

@@ -1994,3 +1994,236 @@ def test_segment_says_sam_did_not_run_when_the_words_found_nothing(ui, tmp_path,
     text = text_under(ui, 'analyse_segment_results')
     assert 'SAM 2.1 was not run: no objects were found to segment' in text
     assert 'Produced by SAM 2.1' not in text and 'found nothing for unicorn' in text
+
+
+
+# ---------------------------------------------------------------------------
+# F3: "Also show where and when the model looked"
+# ---------------------------------------------------------------------------
+
+FAKE_EXPLAIN = FAKE_INFER.replace("print('Inference complete.', flush=True)", r"""
+import json
+import cv2
+import numpy as np
+(out / 'argv.json').write_text(json.dumps(args))
+if '--explain' in args:
+    folder = out / 'explanations' / '001_clip'
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / 'saliency_sheet.png'), np.full((40, 120, 3), 200, np.uint8))
+    cv2.imwrite(str(folder / 'temporal_importance.png'), np.full((30, 90, 3), 100, np.uint8))
+    writer = cv2.VideoWriter(str(folder / 'overlay.mp4'), cv2.VideoWriter_fourcc(*'mp4v'), 4, (32, 32))
+    for _ in range(4):
+        writer.write(np.zeros((32, 32, 3), np.uint8))
+    writer.release()
+    (folder / 'explanation.json').write_text(json.dumps({
+        'kind': 'model_output', 'explained_class': 'run', 'explained_index': 1, 'probability': 0.75,
+        'method': 'gradcam_3d', 'layer': 'layer4', 'notes': [], 'frames': 8,
+        'temporal_occlusion': {'window_frames': 1, 'drop_per_frame': [0.0] * 8, 'most_important_frame': 3},
+        'sanity_check': {'rank_correlation': 0.12, 'passed': True, 'threshold': 0.5},
+        'files': {'saliency_sheet': 'saliency_sheet.png', 'frames_sheet': 'frames_sheet.png', 'overlay': 'overlay.mp4',
+                  'temporal_importance': 'temporal_importance.png'}}))
+print('Inference complete.', flush=True)""")
+
+
+def fake_explain(monkeypatch, tmp_path):
+    script = tmp_path / 'fake_explain_infer.py'
+    script.write_text(FAKE_EXPLAIN, encoding='utf-8')
+    monkeypatch.setattr(runner, 'INFER_SCRIPT', script)
+
+
+def _explanation(tmp_path, record=None, files=('saliency_sheet.png', 'temporal_importance.png', 'overlay.mp4')):
+    folder = tmp_path / 'explanations' / '001_v'
+    folder.mkdir(parents=True)
+    for name in files:
+        (folder / name).write_bytes(b'x')
+    base = {'explained_class': 'walk', 'probability': 0.9, 'method': 'gradient_x_input', 'frames': 16, 'notes': ['n1'],
+            'temporal_occlusion': {'most_important_frame': 7},
+            'files': {'saliency_sheet': 'saliency_sheet.png', 'overlay': 'overlay.mp4',
+                      'temporal_importance': 'temporal_importance.png'}}
+    text = '{' if record == 'bad' else json.dumps({**base, **(record or {})})
+    (folder / 'explanation.json').write_text(text, encoding='utf-8')
+    return folder
+
+
+def test_read_explanation_states_class_method_frame_and_sanity(tmp_path):
+    assert analyse.read_explanation(tmp_path) is None  # nothing was explained
+    folder = _explanation(tmp_path, {'sanity_check': {'passed': True, 'rank_correlation': 0.1}})
+    view = analyse.read_explanation(tmp_path)
+    text = ' '.join(view.lines)
+    assert 'walk (the predicted class; 90%' in text and 'gradient x input' in text and 'frame 7' in text
+    assert 'of the 16 frames' in text
+    assert 'n1' in text and 'Sanity check passed' in text and 'not that it is right' in text and not view.warnings
+    assert (view.sheet, view.curve, view.overlay) == (folder / 'saliency_sheet.png', folder / 'temporal_importance.png',
+                                                      folder / 'overlay.mp4')
+
+
+def test_a_failed_sanity_check_is_a_warning_and_missing_or_empty_files_are_not_offered(tmp_path):
+    folder = _explanation(tmp_path, {'sanity_check': {'passed': False, 'rank_correlation': 0.8}},
+                          files=('saliency_sheet.png',))
+    (folder / 'overlay.mp4').write_bytes(b'')
+    view = analyse.read_explanation(tmp_path)
+    assert any('FAILED' in w and '0.8' in w for w in view.warnings)
+    assert view.sheet is not None and view.curve is None and view.overlay is None
+
+
+@pytest.mark.parametrize('record', ['bad', {'temporal_occlusion': {}}])
+def test_an_unreadable_explanation_is_a_warning_not_a_crash(tmp_path, record):
+    _explanation(tmp_path, record)
+    view = analyse.read_explanation(tmp_path)
+    assert view.warnings and 'could not be read' in view.warnings[0] and not view.lines
+
+
+def test_predict_without_the_box_sends_no_explain_flags(ui, tmp_path, clip, monkeypatch):
+    fake_explain(monkeypatch, tmp_path)
+    open_page(ui, tmp_path, video=clip, run=True)
+    dispatch(ui, 'analyse_predict_button')
+    wait_for_action(ui)
+    out = next((tmp_path / 'out' / 'deeptune-1' / 'desktop-inference').iterdir())
+    assert not any(a.startswith('--explain') for a in json.loads((out / 'argv.json').read_text()))
+    assert 'Where and when' not in text_under(ui, 'analyse_predict_results')
+
+
+def test_explain_box_shows_heatmaps_curve_and_plays_the_heatmap_video(ui, tmp_path, clip, monkeypatch):
+    fake_explain(monkeypatch, tmp_path)
+    open_page(ui, tmp_path, video=clip, run=True)
+    ui.dpg.set_value('analyse_explain_checkbox', True)
+    dispatch(ui, 'analyse_predict_button')
+    wait_for_action(ui)
+    out = next((tmp_path / 'out' / 'deeptune-1' / 'desktop-inference').iterdir())
+    argv = json.loads((out / 'argv.json').read_text())
+    assert {'--explain', '--explain_sanity'} <= set(argv) and argv[argv.index('--explain_max') + 1] == '1'
+    import infer  # the same argv is accepted by the real CLI's parser
+    parsed = infer.build_parser().parse_args(argv)
+    assert parsed.explain and parsed.explain_sanity and parsed.explain_max == 1
+    results = text_under(ui, 'analyse_predict_results')
+    assert 'Predicted class: run' in results and 'Where and when the model looked' in results
+    assert 'Grad-CAM on the last 3D convolution' in results and 'frame 3' in results and 'Sanity check passed' in results
+    for tag in ('analyse_explain_sheet_image', 'analyse_explain_curve_image', *analyse_page.EXPLAIN_TEXTURES):
+        assert ui.dpg.does_item_exist(tag), tag
+    dispatch(ui, 'analyse_explain_play_button')
+    assert analyse_page._overlay_kind == 'heatmap' and analyse_page._showing_overlay
+    assert analyse_page._overlay.name == 'overlay.mp4'
+    assert 'heatmap overlay' in ui.dpg.get_value('analyse_showing_text')
+    # A new prediction drops the old heatmaps, its pictures and the heatmap video.
+    ui.dpg.set_value('analyse_explain_checkbox', False)
+    dispatch(ui, 'analyse_predict_button')
+    wait_for_action(ui)
+    assert analyse_page._overlay is None and not analyse_page._showing_overlay
+    assert not any(ui.dpg.does_item_exist(t) for t in analyse_page.EXPLAIN_TEXTURES)
+    assert 'Where and when' not in text_under(ui, 'analyse_predict_results')
+
+
+def test_explain_box_on_a_regression_run_is_refused_before_launching(ui, tmp_path, clip, monkeypatch):
+    monkeypatch.setattr(analyse_page, 'start_infer_run', lambda cfg: pytest.fail('must not launch'))
+    video_run(tmp_path, mode='reg')
+    open_page(ui, tmp_path, video=clip)
+    ui.dpg.set_value('analyse_explain_checkbox', True)
+    dispatch(ui, 'analyse_predict_button')
+    assert 'for classification runs' in ui.dpg.get_value('analyse_predict_message')
+
+
+
+# ---------------------------------------------------------------------------
+# E1: Chapters
+# ---------------------------------------------------------------------------
+
+def test_chapters_card_runs_chapters_py_lists_the_chapters_and_go_jumps_the_player(ui, tmp_path):
+    from tests.test_chapters import write_scenes
+    video = write_scenes(tmp_path / 'scenes.mp4', [30, 30, 30])
+    open_page(ui, tmp_path, video=video)
+    dispatch(ui, 'analyse_chapters_button')
+    assert ui.dpg.get_item_configuration('analyse_predict_button')['enabled'] is False
+    wait_for_action(ui)
+    assert 'Complete' in ui.dpg.get_value('analyse_chapters_message'), ui.dpg.get_value('analyse_log_box')[-800:]
+    results = text_under(ui, 'analyse_chapters_results')
+    assert '3 chapter(s)' in results and '2.  0:03 - 0:06' in results and 'no model' in results
+    assert ui.dpg.does_item_exist('analyse_chapters_sheet_image')
+    assert analyse_page._chapters is not None and analyse_page._chapters.out.parent.name == 'analyse-video'
+    dispatch(ui, 'analyse_chapter_go_3')
+    assert analyse_page._player is not None and not analyse_page._showing_overlay
+    assert analyse_page._player.path == video
+    # another video drops the chapters
+    other = write_scenes(tmp_path / 'other.mp4', [20])
+    ui.dpg.set_value(analyse_page.VIDEO_INPUT, str(other))
+    dispatch(ui, 'analyse_load_button')
+    assert not text_under(ui, 'analyse_chapters_results') and analyse_page._chapters is None
+
+
+@pytest.mark.parametrize('values, message', [
+    ({'threshold': 1.5}, 'at most 1'),
+    ({'sample_fps': 0.0}, 'above 0'),
+    ({'timeline': 'C:/nowhere-at-all'}, 'timeline run wrote'),
+])
+def test_chapters_settings_mistakes_are_refused_before_launching(ui, tmp_path, clip, monkeypatch, values, message):
+    from desktop import cli_options as co
+    from desktop import option_widgets as ow
+    monkeypatch.setattr(analyse_page, 'start_chapters_run', lambda cfg: pytest.fail('must not launch'))
+    open_page(ui, tmp_path, video=clip)
+    ow.apply(co.CHAPTER_OPTIONS, analyse_page.CHAPTER_PREFIX, values)
+    dispatch(ui, 'analyse_chapters_button')
+    assert message in ui.dpg.get_value('analyse_chapters_message')
+
+
+def test_chapters_without_a_video_asks_for_one(ui, tmp_path, monkeypatch):
+    monkeypatch.setattr(analyse_page, 'start_chapters_run', lambda cfg: pytest.fail('must not launch'))
+    open_page(ui, tmp_path)
+    dispatch(ui, 'analyse_chapters_button')
+    assert 'Choose a video' in ui.dpg.get_value('analyse_chapters_message')
+
+
+def test_chapter_argv_is_accepted_by_chapters_py(tmp_path, clip):
+    import chapters
+    cfg = analyse.ChapterConfig(clip, tmp_path / 'o', {'threshold': 0.4, 'min_chapter_sec': 1.0})
+    assert analyse.validate_chapter_config(cfg) == []
+    parsed = chapters.get_parser().parse_args(analyse.build_chapter_argv(cfg))
+    assert parsed.threshold == 0.4 and parsed.min_chapter_sec == 1.0 and parsed.sample_fps == 2.0
+
+
+@pytest.mark.parametrize('content', ['{', '{"chapters": [{"chapter": 1}]}', '[]'])
+def test_an_unusable_chapters_result_is_an_error_not_a_crash(tmp_path, content):
+    (tmp_path / 'chapters.json').write_text(content, encoding='utf-8')
+    results = analyse.read_chapter_results(tmp_path)
+    assert results.error and not results.chapters
+
+
+def test_chapter_lines_show_times_and_labels():
+    line = analyse.chapter_line({'chapter': 2, 'start_sec': 65.0, 'end_sec': 3725.0, 'duration_sec': 3660.0,
+                                 'label': 'cook', 'label_share': 0.8})
+    assert line == '2.  1:05 - 1:02:05  (3660.0 s)  cook (80% of it)'
+
+
+def test_read_explanation_words_no_standout_inconclusive_and_disagreement_honestly(tmp_path):
+    _explanation(tmp_path, {'temporal_occlusion': {'most_important_frame': None}, 'agrees_with_single_clip': False,
+                            'single_clip_class': 'run',
+                            'sanity_check': {'status': 'inconclusive', 'reason': 'every random-weight heatmap was blank'}})
+    view = analyse.read_explanation(tmp_path)
+    text, warnings = ' '.join(view.lines), ' '.join(view.warnings)
+    assert 'No single frame of the 16 stands out' in text and 'frame None' not in text
+    assert 'top class is run' in warnings and 'explains the prediction' in warnings
+    assert 'inconclusive' in warnings and 'passed' not in text
+
+
+
+def test_chapter_results_say_when_the_timeline_gave_no_labels_or_matched_by_name_and_name_near_misses(tmp_path):
+    import json as _json
+    base = {'chapters': [{'chapter': 1, 'start_sec': 0.0, 'end_sec': 5.0, 'duration_sec': 5.0}], 'duration_sec': 5.0,
+            'cuts_kept': 0, 'cuts_found': 0, 'threshold': 0.3, 'threshold_auto': True}
+    (tmp_path / 'chapters.json').write_text(_json.dumps({**base, 'timeline': 'runs/tl', 'labels_kind': None,
+                                                         'near_misses': 3}), encoding='utf-8')
+    text = ' '.join(analyse.read_chapter_results(tmp_path).lines)
+    assert 'no segments of this video' in text and '3 change(s) came close' in text
+    (tmp_path / 'chapters.json').write_text(_json.dumps({**base, 'timeline': 'runs/tl', 'labels_kind': 'model_output',
+                                                         'timeline_match': 'file name'}), encoding='utf-8')
+    assert 'matched by file name' in ' '.join(analyse.read_chapter_results(tmp_path).lines)
+
+
+@pytest.mark.parametrize('values, message', [({'min_chapter_sec': float('nan')}, 'Shortest chapter'),
+                                             ({'sample_fps': float('nan')}, 'per second')])
+def test_chapter_settings_refuse_nan(tmp_path, clip, values, message):
+    issues = analyse.validate_chapter_config(analyse.ChapterConfig(clip, tmp_path / 'o', values))
+    assert any(message in i for i in issues), issues
+
+
+def test_chapter_settings_left_blank_use_the_defaults(tmp_path, clip):
+    cfg = analyse.ChapterConfig(clip, tmp_path / 'o', {'sample_fps': None, 'min_chapter_sec': None})
+    assert analyse.validate_chapter_config(cfg) == []

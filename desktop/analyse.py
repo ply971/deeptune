@@ -437,6 +437,71 @@ def describe_expected_error(estimate: float, is_classifier: bool, fit: dict, tes
     return f'Expected error: on similar validation clips, the absolute error was about {amount}, in target units{count}.'
 
 
+# Explanations (F3): infer.py --explain writes explanations/<n>_<name>/explanation.json and its pictures.
+EXPLAIN_OPTIONS = {'explain': True, 'explain_max': 1, 'explain_sanity': True}
+
+
+@dataclass
+class ExplanationView:
+    folder: Path
+    lines: list = field(default_factory=list)  # what to say, in order
+    warnings: list = field(default_factory=list)
+    sheet: Optional[Path] = None  # heatmap over each sampled frame
+    curve: Optional[Path] = None  # drop in probability when each frame is hidden
+    overlay: Optional[Path] = None  # the heatmap frames as a short video
+
+
+METHOD_NAMES = {'gradcam_3d': 'Grad-CAM on the last 3D convolution', 'gradcam_2d_per_frame': 'Grad-CAM on each frame',
+                'gradcam_2d_clip': 'Grad-CAM, one map for the clip', 'gradient_x_input': 'gradient x input'}
+
+
+def read_explanation(out_dir: Path) -> Optional[ExplanationView]:
+    """The first explanation infer.py --explain wrote under ``out_dir``, or None (with a reason in warnings when
+    the file is there but unreadable)."""
+    folders = sorted(p.parent for p in (Path(out_dir) / 'explanations').glob('*/explanation.json'))
+    if not folders:
+        return None
+    folder = folders[0]
+    view = ExplanationView(folder)
+    try:
+        record = json.loads((folder / 'explanation.json').read_text(encoding='utf-8'))
+        occlusion = record['temporal_occlusion']
+        first = (f"Explained class: {record['explained_class']} (the predicted class; {float(record['probability']):.0%} "
+                 f"on the clip explained), by {METHOD_NAMES.get(record['method'], record['method'])}.")
+        frame = occlusion['most_important_frame']
+        second = (f"Most important of the {record['frames']} frames the model saw: frame {frame} (hiding it lowers the "
+                  "answer most)." if frame else
+                  f"No single frame of the {record['frames']} stands out: hiding any one barely changes the answer.")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        view.warnings.append(f'The explanation could not be read: {exc}')
+        return view
+    view.lines.extend([first, second, *(str(n) for n in record.get('notes') or [])])
+    if record.get('agrees_with_single_clip') is False:
+        view.warnings.append(f"On the one clip explained, the model's top class is {record.get('single_clip_class')}; "
+                             f"the prediction averages several clips or crops and says {record['explained_class']}. "
+                             'The heatmap explains the prediction.')
+    sanity = record.get('sanity_check')
+    if isinstance(sanity, dict):
+        status = sanity.get('status') or ('passed' if sanity.get('passed') else 'failed')
+        r = sanity.get('rank_correlation')
+        if status == 'passed':
+            view.lines.append(f"Sanity check passed: randomly re-initialised models give different heatmaps (largest "
+                              f"|rank correlation| {r}; the 0.5 cut-off is a rule of thumb).")
+        elif status == 'inconclusive':
+            view.warnings.append(f"Sanity check inconclusive: {sanity.get('reason') or 'a heatmap was blank'}.")
+        else:
+            view.warnings.append(f"Sanity check FAILED: a randomly re-initialised model gives a similar heatmap (|rank "
+                                 f"correlation| {r}), so this heatmap mostly shows the picture, not what the model "
+                                 'learned.')
+    view.lines.append('Red = where the output depends most. This shows what the model used, not that it is right.')
+    files = record.get('files') or {}
+    for attr, key in (('sheet', 'saliency_sheet'), ('curve', 'temporal_importance'), ('overlay', 'overlay')):
+        path = folder / str(files.get(key, ''))
+        if files.get(key) and path.is_file() and path.stat().st_size > 0:
+            setattr(view, attr, path)
+    return view
+
+
 def summarise_prediction(results: gc.InferenceResults, run: gc.RunResults, video: Path) -> PredictionView:
     """What one video's predictions.csv says, with the model that said it."""
     view = PredictionView(model=describe_run(run), video=Path(video).name)
@@ -1133,6 +1198,109 @@ def ask_model_label(key: str) -> str:
 def ask_question_hint(question: object) -> str:
     from spatial.ask import is_how_many
     return ASK_HOW_MANY if is_how_many(str(question or '')) else ''
+
+
+@dataclass
+class ChapterConfig:
+    video: Optional[Path] = None
+    out: Optional[Path] = None
+    options: dict = field(default_factory=dict)  # desktop/cli_options.CHAPTER_OPTIONS
+
+
+def build_chapter_argv(cfg: ChapterConfig) -> list[str]:
+    if cfg.video is None or cfg.out is None:
+        raise ValueError('A video and an output folder are required.')
+    return ['--video', str(cfg.video), '--out', str(cfg.out), *co.options_argv(co.CHAPTER_OPTIONS, cfg.options or {})]
+
+
+def validate_chapter_config(cfg: ChapterConfig) -> list[str]:
+    """chapters.py's checks (chapters.check_args), before anything starts."""
+    values, issues = co.coerce_values(co.CHAPTER_OPTIONS, cfg.options or {})
+    check = check_video(cfg.video)
+    if not check.ok:
+        issues.append(check.error)
+    if issues:
+        return issues
+    by = co.by_key(co.CHAPTER_OPTIONS)
+    values = {key: opt.default if values.get(key) is None else values[key]
+              for key, opt in by.items()}  # unset controls keep their defaults
+    if not 0 < float(values['sample_fps']) <= 30:  # also refuses nan
+        issues.append('Frames compared per second: above 0 and at most 30.')
+    threshold = values.get('threshold')
+    if threshold is not None and not 0 < float(threshold) <= 1:
+        issues.append('Change that counts as a cut: above 0 and at most 1 (or blank for automatic).')
+    shortest = float(values['min_chapter_sec'])
+    if not math.isfinite(shortest) or shortest < 0:
+        issues.append('Shortest chapter: a number of seconds, 0 or more.')
+    timeline = values.get('timeline')
+    if timeline:
+        from analysis.event_export import detect_source
+        try:
+            if detect_source(Path(timeline).expanduser()) != 'timeline':
+                raise ValueError
+        except ValueError:
+            issues.append('Label with a timeline run: choose the folder a timeline run wrote (segments.csv and '
+                          'timeline_run.json).')
+    return issues
+
+
+@dataclass
+class ChapterResults:
+    out: Path
+    chapters: list = field(default_factory=list)  # dicts from chapters.json
+    lines: list = field(default_factory=list)
+    sheet: Optional[Path] = None
+    error: str = ''
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(round(float(seconds)))
+    return f'{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}' if seconds >= 3600 else \
+        f'{seconds // 60}:{seconds % 60:02d}'
+
+
+def chapter_line(c: dict) -> str:
+    text = f"{c['chapter']}.  {_clock(c['start_sec'])} - {_clock(c['end_sec'])}  ({float(c['duration_sec']):.1f} s)"
+    if c.get('label'):
+        text += f"  {c['label']} ({float(c.get('label_share') or 0):.0%} of it)"
+    return text
+
+
+def read_chapter_results(out: Path) -> ChapterResults:
+    """What one chapters.py run wrote. Never raises on bad files."""
+    results = ChapterResults(Path(out))
+    record, problem = _read_json_object(Path(out) / 'chapters.json')
+    if record is None:
+        results.error = f'Chapters finished but its result could not be used: {problem}'
+        return results
+    try:
+        results.chapters = [dict(c) for c in record['chapters']]
+        for c in results.chapters:
+            chapter_line(c)
+        auto = 'automatic' if record.get('threshold_auto') else 'yours'
+        results.lines.append(f"{len(results.chapters)} chapter(s) in {_clock(record['duration_sec'])}: "
+                             f"{record['cuts_kept']} cut(s) kept of {record['cuts_found']} found (change threshold "
+                             f"{float(record['threshold']):.2f}, {auto}).")
+    except (KeyError, TypeError, ValueError) as exc:
+        results.error = f'Chapters finished but chapters.json could not be read: {exc}'
+        results.chapters = []
+        return results
+    results.lines.append('Cuts are measured from colour changes between frames (no model). Cuts between shots of '
+                         'similar colours (slide changes, black-and-white footage) and slow fades can be missed.')
+    near = record.get('near_misses') or 0
+    if near and record.get('threshold_auto'):
+        results.lines.append(f'{near} change(s) came close to the automatic threshold but were not counted: set a lower '
+                             'threshold to include them (distances.csv lists every change).')
+    if record.get('labels_kind') == 'model_output':
+        results.lines.append('Labels are your model\'s timeline predictions (model output), not checked results.')
+        if record.get('timeline_match') == 'file name':
+            results.lines.append('The timeline run recorded this video under another path; it was matched by file '
+                                 'name. Check it is the same video.')
+    elif record.get('timeline'):
+        results.lines.append('The timeline run has no segments of this video, so the chapters are not labelled.')
+    sheet = Path(out) / 'summary_sheet.png'
+    results.sheet = sheet if sheet.is_file() and sheet.stat().st_size > 0 else None
+    return results
 
 
 @dataclass

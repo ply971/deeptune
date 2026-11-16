@@ -30,7 +30,7 @@ from desktop import config as gc
 from desktop import dpg_context as ui
 from desktop import option_widgets as ow
 from desktop.log_stream import LineBuffer
-from desktop.runner import RunHandle, start_ask_run, start_infer_run, start_segment_run, start_track_run
+from desktop.runner import RunHandle, start_ask_run, start_chapters_run, start_infer_run, start_segment_run, start_track_run
 from desktop.video_player import VideoPlayer
 from handlers.video_manifest import VIDEO_EXTENSIONS
 
@@ -39,9 +39,10 @@ PREVIEW = 'analyse_preview_container'
 TEXTURE = 'analyse_preview_texture'
 IMAGE = 'analyse_preview_image'
 VIDEO_DIALOG = 'file_dialog_analyse_video'
-PREDICT, TRACK, SEGMENT, ASK = 'predict', 'track', 'segment', 'ask'
-ACTIONS = (PREDICT, TRACK, SEGMENT, ASK)  # each has analyse_<name>_button / _stop_button / _message
+PREDICT, TRACK, SEGMENT, ASK, CHAPTERS = 'predict', 'track', 'segment', 'ask', 'chapters'
+ACTIONS = (PREDICT, TRACK, SEGMENT, ASK, CHAPTERS)  # each has analyse_<name>_button / _stop_button / _message
 SHEET_TEXTURE = 'analyse_ask_sheet_texture'  # the frames the model saw, one contact-sheet image
+EXPLAIN_TEXTURES = ('analyse_explain_sheet_texture', 'analyse_explain_curve_texture')  # F3: heatmaps, importance curve
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,9 @@ class _Running:
 TRACK_PREFIX = 'track'  # widget-tag prefix of "More tracking options" (desktop/cli_options.TRACK_OPTIONS)
 SEGMENT_PREFIX = 'seg'  # widget-tag prefix of "More segmentation options" (desktop/cli_options.SEGMENT_OPTIONS)
 ASK_PREFIX = 'ask'  # widget-tag prefix of "More options for Ask" (desktop/cli_options.ASK_OPTIONS)
+CHAPTER_PREFIX = 'chap'  # widget-tag prefix of the Chapters card's options (desktop/cli_options.CHAPTER_OPTIONS)
+CHAPTER_TEXTURE = 'analyse_chapters_sheet_texture'
+_chapters: Optional[analyse.ChapterResults] = None
 _shell: Optional[Shell] = None
 _choices = analyse.RunChoices()
 _selected_run: Optional[gc.RunResults] = None
@@ -99,7 +103,8 @@ _texture_size: Optional[tuple[int, int]] = None
 _original: Optional[Path] = None
 _overlay: Optional[Path] = None
 _showing_overlay = False
-_overlay_kind = 'tracker'  # whose overlay _overlay is: 'tracker' or 'segmentation'
+_overlay_kind = 'tracker'  # whose overlay _overlay is: 'tracker', 'segmentation' or 'heatmap'
+_explanation: Optional[analyse.ExplanationView] = None
 
 
 def _colors() -> Palette:
@@ -139,6 +144,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     _clear_tracking()
     _clear_segmentation()
     _clear_asking()
+    _clear_chapters()
     _set_overlay_buttons()
     if not check.ok:
         _original = None
@@ -407,8 +413,13 @@ def on_predict_clicked(sender: Any = 0, app_data: Any = None) -> None:
     _buffer.clear()
     dpg.set_value('analyse_log_box', '')
     try:
+        explain = bool(dpg.get_value('analyse_explain_checkbox'))
+        if explain and (gc.checkpoint_arguments(_selected_run).get('mode') or 'cls') != 'cls':
+            raise ValueError('"Also show where the model looked" is for classification runs.')
         out_dir = analyse.timestamped_folder(_selected_run.run_dir / 'desktop-inference')
         cfg = gc.infer_config_from_run(_selected_run, data=video, out=out_dir)
+        if explain:
+            cfg.options = {**(cfg.options or {}), **analyse.EXPLAIN_OPTIONS}
         handle = start_infer_run(cfg)
     except Exception as exc:
         _message(PREDICT, str(exc), _colors().error)
@@ -519,6 +530,9 @@ def _finish_prediction(active: _Running) -> None:
     _message(PREDICT, 'Complete.', _colors().success)
     _shell.set_status('Prediction complete', _colors().success)
     _render_prediction(view)
+    explanation = analyse.read_explanation(active.out_dir)
+    if explanation is not None:
+        _render_explanation(explanation)
 
 
 def _finish_tracking(active: _Running) -> None:
@@ -810,6 +824,96 @@ def _finish_asking(active: _Running) -> None:
 _FINISHERS[ASK] = _finish_asking
 
 
+# ---------------------------------------------------------------------------
+# Chapters (E1)
+# ---------------------------------------------------------------------------
+
+def on_chapters_clicked(sender: Any = 0, app_data: Any = None) -> None:
+    if _active is not None:
+        return
+    _clear_chapters()
+    video = _video_for_action(CHAPTERS)
+    if video is None:
+        return
+    base = (_shell.output_folder() or '').strip()
+    if not base:
+        _problem(CHAPTERS, 'Choose an output folder on the Run page first. Results are saved there.')
+        return
+    options, problems = ow.read(co.CHAPTER_OPTIONS, CHAPTER_PREFIX)
+    if problems:
+        _problem(CHAPTERS, problems[0])
+        return
+    cfg = analyse.ChapterConfig(video, analyse.new_output_folder(Path(base).expanduser()), options)
+    issues = analyse.validate_chapter_config(cfg)
+    if issues:
+        _problem(CHAPTERS, issues[0])
+        return
+    _buffer.clear()
+    dpg.set_value('analyse_log_box', '')
+    try:
+        handle = start_chapters_run(cfg)
+    except Exception as exc:
+        _message(CHAPTERS, str(exc), _colors().error)
+        _shell.set_status('Could not start Chapters', _colors().error)
+        return
+    _begin(CHAPTERS, handle, cfg.out, video)
+
+
+def _finish_chapters(active: _Running) -> None:
+    global _chapters
+    results = analyse.read_chapter_results(active.out_dir)
+    if results.error:
+        _message(CHAPTERS, results.error, _colors().error)
+        _shell.set_status('Chapters failed - see the message on the page', _colors().error)
+        return
+    _chapters = results
+    _message(CHAPTERS, 'Complete.', _colors().success)
+    _shell.set_status('Chapters found', _colors().success)
+    _render_chapters(results)
+
+
+_FINISHERS[CHAPTERS] = _finish_chapters
+
+
+def on_chapter_go(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    """Play the video from the chapter's start (the original video, not an overlay)."""
+    if user_data is None or _original is None:
+        return
+    if _player is None or _showing_overlay:
+        _play(_original, overlay=False)
+    if _player is not None:
+        _player.seek(float(user_data))
+        _player.play()
+
+
+def _clear_chapters() -> None:
+    global _chapters
+    _chapters = None
+    if dpg.does_item_exist('analyse_chapters_results'):
+        dpg.delete_item('analyse_chapters_results', children_only=True)
+    if dpg.does_item_exist(CHAPTER_TEXTURE):
+        dpg.delete_item(CHAPTER_TEXTURE)
+    if dpg.does_item_exist('analyse_chapters_message'):
+        _message(CHAPTERS, '', _colors().muted)
+
+
+def _render_chapters(results: analyse.ChapterResults) -> None:
+    parent = 'analyse_chapters_results'
+    dpg.delete_item(parent, children_only=True)
+    for line in results.lines:
+        dpg.add_text(line, parent=parent, color=_colors().muted if line.startswith(('Cuts', 'Labels')) else
+                     _colors().primary, wrap=0)
+    for c in results.chapters:
+        with ui.group(horizontal=True, parent=parent):
+            dpg.add_button(label='Go', tag=f"analyse_chapter_go_{c['chapter']}", callback=on_chapter_go,
+                           user_data=float(c['start_sec']))
+            dpg.add_text(analyse.chapter_line(c))
+    if results.sheet is not None and not _add_picture(results.sheet, CHAPTER_TEXTURE, parent,
+                                                      'analyse_chapters_sheet_image'):
+        dpg.add_text('The summary sheet could not be shown.', parent=parent, color=_colors().warning, wrap=0)
+    dpg.add_text(f'Saved in {results.out}', parent=parent, color=_colors().muted, wrap=0)
+
+
 def _poll_action() -> None:
     global _active
     if _active is None:
@@ -891,7 +995,8 @@ def shutdown() -> None:
 
 def _forget_state() -> None:
     global _choices, _selected_run, _prediction, _tracking, _segmentation, _asking, _last_out_dir, _overlay_kind
-    global _player, _texture_size, _original, _overlay, _showing_overlay
+    global _player, _texture_size, _original, _overlay, _showing_overlay, _explanation, _chapters
+    _explanation = _chapters = None
     _choices = analyse.RunChoices()
     _selected_run = _prediction = _tracking = _segmentation = _asking = _last_out_dir = None
     _overlay_kind = 'tracker'
@@ -905,10 +1010,19 @@ def _forget_state() -> None:
 # ---------------------------------------------------------------------------
 
 def _clear_prediction() -> None:
-    global _prediction
-    _prediction = None
+    global _prediction, _explanation, _overlay
+    _prediction = _explanation = None
+    if _overlay_kind == 'heatmap':
+        _overlay = None
+        if _showing_overlay and _original is not None:
+            _play(_original, overlay=False)
+        elif dpg.does_item_exist('analyse_show_overlay_button'):
+            _set_overlay_buttons()
     if dpg.does_item_exist('analyse_predict_results'):
         dpg.delete_item('analyse_predict_results', children_only=True)
+    for tag in EXPLAIN_TEXTURES:
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
     _message(PREDICT, '', _colors().muted)
 
 
@@ -1024,6 +1138,49 @@ def _render_segmentation(results: analyse.SegmentResults) -> None:
                      color=_colors().warning if caveat.startswith('A frames step') else _colors().muted)
 
 
+def _add_picture(path: Path, texture: str, parent: str, tag: str, max_width: int = 820) -> bool:
+    try:
+        width, height, _, data = dpg.load_image(str(path))
+    except Exception:  # noqa: BLE001 - an unreadable image is reported, not a crash
+        return False
+    if data is None or not width or not height:
+        return False
+    if dpg.does_item_exist(texture):
+        dpg.delete_item(texture)
+    dpg.add_static_texture(width, height, data, tag=texture, parent='preview_textures')
+    scale = min(1.0, max_width / width)
+    dpg.add_image(texture, parent=parent, tag=tag, width=round(width * scale), height=round(height * scale))
+    return True
+
+
+def _render_explanation(view: analyse.ExplanationView) -> None:
+    global _explanation
+    _explanation = view
+    parent = 'analyse_predict_results'
+    dpg.add_spacer(height=6, parent=parent)
+    dpg.add_text('Where and when the model looked', parent=parent, color=_colors().analysis)
+    for line in view.lines:
+        dpg.add_text(line, parent=parent, color=_colors().primary, wrap=0)
+    for warning in view.warnings:
+        dpg.add_text(warning, parent=parent, color=_colors().warning, wrap=0)
+    for path, texture, tag in ((view.sheet, EXPLAIN_TEXTURES[0], 'analyse_explain_sheet_image'),
+                               (view.curve, EXPLAIN_TEXTURES[1], 'analyse_explain_curve_image')):
+        if path is not None and not _add_picture(path, texture, parent, tag):
+            dpg.add_text(f'{path.name} could not be shown.', parent=parent, color=_colors().warning, wrap=0)
+    if view.overlay is not None:
+        dpg.add_button(label='Play heatmap video', parent=parent, tag='analyse_explain_play_button',
+                       callback=on_play_heatmap)
+    dpg.add_text(f'Saved in {view.folder}', parent=parent, color=_colors().muted, wrap=0)
+
+
+def on_play_heatmap(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    global _overlay, _overlay_kind
+    if _explanation is None or _explanation.overlay is None:
+        return
+    _overlay, _overlay_kind = _explanation.overlay, 'heatmap'
+    _play(_overlay, overlay=True)
+
+
 def _render_asking(results: analyse.AskResults) -> None:
     parent = 'analyse_ask_results'
     dpg.delete_item(parent, children_only=True)
@@ -1089,6 +1246,8 @@ def build(shell: Shell) -> None:
         dpg.add_spacer(height=10)
         _build_ask_card(shell)
         dpg.add_spacer(height=10)
+        _build_chapters_card(shell)
+        dpg.add_spacer(height=10)
         _build_activity_card(shell)
         if analyse.RESERVED_ACTIONS:
             dpg.add_spacer(height=10)
@@ -1139,6 +1298,10 @@ def _build_model_card(shell: Shell) -> None:
             dpg.bind_item_theme(button, shell.themes['run_button'])
             dpg.add_button(tag='analyse_predict_stop_button', label='Stop', height=44, enabled=False,
                            callback=on_stop_clicked)
+        dpg.add_checkbox(tag='analyse_explain_checkbox', label='Also show where and when the model looked',
+                         default_value=False)
+        dpg.add_text('Heatmaps over the frames the model saw, the frame that mattered most, and a check against a '
+                     'randomly re-initialised model. Takes a few extra model passes.', color=colors.muted, wrap=850)
         dpg.add_text('', tag='analyse_predict_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_predict_results'):
             pass
@@ -1263,6 +1426,24 @@ def _build_ask_card(shell: Shell) -> None:
                            callback=on_stop_clicked)
         dpg.add_text('', tag='analyse_ask_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_ask_results'):
+            pass
+
+
+def _build_chapters_card(shell: Shell) -> None:
+    colors = shell.palette
+    with shell.card('CHAPTERS'):
+        dpg.add_text('Split the video where its scene changes: a list of chapters you can jump to, a thumbnail for each '
+                     'and one summary picture. Measured from the frames, no model and no download. Give a timeline run '
+                     'of this video to name each chapter by what your model saw.', color=colors.muted, wrap=850)
+        ow.render(co.CHAPTER_OPTIONS, CHAPTER_PREFIX, None, headers=False)
+        with ui.group(horizontal=True):
+            button = dpg.add_button(tag='analyse_chapters_button', label='Find chapters', height=44,
+                                    callback=on_chapters_clicked)
+            dpg.bind_item_theme(button, shell.themes['run_button'])
+            dpg.add_button(tag='analyse_chapters_stop_button', label='Stop', height=44, enabled=False,
+                           callback=on_stop_clicked)
+        dpg.add_text('', tag='analyse_chapters_message', color=colors.muted, wrap=850)
+        with ui.group(tag='analyse_chapters_results'):
             pass
 
 

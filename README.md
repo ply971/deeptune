@@ -1098,6 +1098,85 @@ revision, each moment) and `thumbnails/`, or `labels.csv` / `.json`; and `search
 from a local folder or the Hugging Face cache and are not downloaded without `--allow_download` (about 3.5 GB).
 The app's **Search Videos** page drives all of it.
 
+## Export events from many videos at once
+
+```bash
+# a trained model over a whole folder, then every event as a row and an MP4
+python infer.py --modality video --checkpoint runs/model/model_weights.pth --df D:/videos --timeline --out runs/tl
+python export_events.py --source runs/tl --out runs/events --skip_labels Background --min_score 0.6 --clips --pad_sec 1
+```
+
+`export_events.py` reads a timeline run, a search result (`search_videos.py`) or a label project (the app's
+**Label Videos** page, confirmed segments only) and writes:
+
+- `events.csv`: event, label, video, start, end, length, score, and the clip with its actual start, end and frames;
+- `summary_by_label.csv`: events, total and mean seconds, videos, mean score;
+- `summary_by_video.csv`: seconds and share of each label for **every** video of the source, also those with no
+  exported events. Shares add up to at most 1. For a label project a `labelled` column marks videos with no
+  confirmed segment yet;
+- `export.json`: `"kind": "model_output"` for timeline and search events, plus `videos_analysed`, warnings and the
+  label-to-folder map.
+
+`--clips` cuts one MP4 per event (MPEG-4 Part 2, no sound, `--pad_sec`, `--max_side`, at most `--max_clips`).
+Seconds become frames by presentation time, as the timeline's windows do, and every frame keeps its timestamp,
+so variable-frame-rate videos are cut and played right. A clip that cannot be cut is listed with its reason.
+Filters: `--labels`, `--skip_labels`, `--min_score`, `--min_duration_sec`. A label that is not in the source, or
+filters that leave nothing, are warned about. A folder that already holds an export is refused unless
+`--overwrite` is given, because event numbers change with the filters and old clips would point at the wrong
+events. A search keeps only its top moments, so its totals are not how much of the folder shows the query. The app's Evaluate & Benchmarks page has it as **Export events**.
+
+## Chapters: where a video's scene changes
+
+```bash
+python chapters.py --video holiday.mp4 --out runs/chapters
+python chapters.py --video holiday.mp4 --out runs/chapters --timeline runs/tl   # name chapters by a timeline run
+```
+
+Frames are compared at `--sample_fps` (default 2) by colour histogram (HSV, Bhattacharyya distance). A change above
+the threshold is a cut, placed on the exact frame. The automatic threshold is fitted to the change within scenes
+(the median plus 6 x the robust spread of the quieter half of the changes, so many cuts do not raise it), and never
+below 0.3; `--threshold` sets it. Changes just under it are reported as near misses. Cuts closer than
+`--min_chapter_sec` (default 2) to a stronger one are dropped. Writes `chapters.csv`, `chapters.json`, a thumbnail per
+chapter, `summary_sheet.png` and `distances.csv` (every sampled change, to choose a threshold). The cuts are measured,
+not a model's output, and tested on synthetic videos only. They find cuts between shots whose colours differ. Likely
+misses: shots of similar colours (slide changes on one background, black-and-white footage, another angle of the
+same set) and slow fades. A big change inside one scene (a flash) can count as a cut. With `--timeline`, each chapter gets the
+class the model predicted for most of it (model output). In the app: the **Chapters** card on Analyse Video, whose
+**Go** buttons play the video from each chapter.
+
+## Explain a prediction: where and when the model looked
+
+```bash
+python infer.py --modality video --checkpoint runs/model/model_weights.pth --data clip.mp4 --out runs/why --explain --explain_sanity
+```
+
+For the first `--explain_max` videos (default 3), `<out>/explanations/<n>_<name>/` gets:
+
+- `saliency_sheet.png` and `overlay.mp4`: a heatmap over each frame the model was given (the clip as the run's own
+  pipeline made it), for the **predicted** class. This is **Grad-CAM** on the output of the model's last spatial block,
+  found by a dry run (`layer4` of a ResNet or r3d_18, `features` of EfficientNet/ConvNeXt/DenseNet; never a LoRA
+  adapter or an attention-pooling convolution). Every backbone call is mapped to the frames it saw: one map per frame
+  for frame pooling, TSM, CNN+RNN and the temporal transformer, only the first and last frames for late fusion, only
+  the middle frame for single frame, and one map for the clip for early fusion. A 3D block's map has few time steps,
+  so for "when" read the curve below. Transformers (ViT, Swin, MViT, V-JEPA 2, VideoMAE, also frozen) and two-stream
+  models get **gradient x input** instead. A Grad-CAM map that is blank for the class falls back to it too.
+  `explanation.json` says which method was used, and whether this one clip alone gives the predicted class (a
+  prediction can average several clips and crops).
+- `temporal_importance.png`: how much the class's log-odds drop when each frame is replaced by a mean-colour frame
+  (temporal occlusion, `--explain_window` frames at a time). Log-odds are used because a probability stuck at 1.0
+  would hide which frames matter. When no frame moves the answer, it says so instead of naming one.
+- With `--explain_sanity`: the randomised-weights check (Adebayo et al., 2018). The same method on three copies of
+  the model with every weight re-drawn must give different maps. It fails when any |Spearman rank correlation| is 0.5
+  or more (a rule of thumb; the paper sets no cut-off), and is inconclusive when a map is blank. A failed check means
+  the heatmap shows the picture, not what the model learned.
+
+`predictions.csv` gets an `explanation` column pointing to the folder. These maps show what the output depends on,
+not that it is right. One clip per video is explained, without `--test_crops` / `--test_clips`, so its probability
+can differ a little from an averaged prediction. A video
+that cannot be explained is skipped with a warning; the predictions are always written. In the app: the Test page's **Explain** section, or the
+**Also show where and when the model looked** box on Analyse Video, which shows the heatmaps and the curve and plays
+the heatmap video.
+
 ## Label your own videos (desktop app)
 
 The app's **Label Videos** page turns your videos into training data: mark time ranges with labels while

@@ -93,6 +93,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help='CSV of video-id,t-start,t-end,label (video-id = file name without extension): also writes '
                         'timeline_metrics.json with detection mAP at tIoU 0.1-0.9 and boundary error.')
 
+    # Explanations (explain/, feature F3).
+    e = p.add_argument_group('Explain (video classification)', 'Where and when the model looked, for the first videos.')
+    e.add_argument('--explain', action='store_true',
+                   help='Also explain the first --explain_max videos: Grad-CAM heatmaps over the frames the model saw '
+                        '(gradient x input for transformer backbones) and the drop in the predicted class when each '
+                        'frame is hidden. Written to <out>/explanations/; predictions.csv gets an explanation column.')
+    e.add_argument('--explain_max', type=int, default=3, help='Videos to explain (default 3; each takes a few model passes).')
+    e.add_argument('--explain_window', type=int, default=1,
+                   help='Frames hidden at once for the temporal importance (default 1).')
+    e.add_argument('--explain_sanity', action='store_true',
+                   help='Also run the randomised-weights check: the map from a randomly re-initialised copy of the model '
+                        'must differ from the real one (rank correlation below 0.5), or the map shows the input, not the model.')
+
     # Tabular only.
     p.add_argument('--target', default='labels')
     p.add_argument('--finetuning-mode', action='store_true', help='TabPFN only.')
@@ -227,6 +240,26 @@ def check_timeline_args(args: argparse.Namespace, argv: list[str], parser: argpa
         parser.error(f'--ground_truth {args.ground_truth} does not exist.')
 
 
+EXPLAIN_ONLY_FLAGS = ('explain_max', 'explain_window', 'explain_sanity')
+
+
+def check_explain_args(args: argparse.Namespace, argv: list[str], parser: argparse.ArgumentParser) -> None:
+    given = {token.split('=', 1)[0][2:] for token in argv if token.startswith('--')}
+    if not args.explain:
+        stray = sorted(f'--{f}' for f in EXPLAIN_ONLY_FLAGS if f in given)
+        if stray:
+            parser.error(f'{", ".join(stray)} only apply with --explain.')
+        return
+    if args.modality != 'video' or args.timeline:
+        parser.error('--explain is for one trained video model, without --timeline.')
+    if args.mode != 'cls':
+        parser.error('--explain needs a classification run (--mode cls).')
+    if args.explain_max < 1:
+        parser.error('--explain_max must be at least 1.')
+    if args.explain_window < 1:
+        parser.error('--explain_window must be at least 1.')
+
+
 def _run_timeline(args: argparse.Namespace, df, label_mapping) -> int:
     """infer.py --timeline: every window goes through the run's own clip pipeline (predict_video)."""
     import numpy as np
@@ -293,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.allow_unverified_labels:
         parser.error('--allow_unverified_labels only applies with --ensemble.')
     check_timeline_args(args, argv, parser)
+    check_explain_args(args, argv, parser)
     args.out.mkdir(parents=True, exist_ok=True)
     if args.modality == 'video':
         used = apply_recorded_video_settings(args, argv)
@@ -338,6 +372,19 @@ def main(argv: list[str] | None = None) -> int:
             **({} if args.lora_rank is None else {'lora_rank': args.lora_rank}),
             **({'abstain': False} if args.no_abstain else {}),  # predict_video abstains by default; pass only the opt-out, like lora_rank
         )
+        if args.explain:
+            from explain.run import explain_predictions
+            from options import DEVICE
+            attrs = dict(predictions.attrs)
+            try:  # explaining is extra: if it cannot run, the predictions are still written
+                predictions = explain_predictions(
+                    df, predictions, args.out, args.checkpoint, args.model_version, args.num_classes, args.added_layers,
+                    args.embed_size, args.freeze_backbone, args.mode, args.use_peft, args.num_frames, args.pooling,
+                    label_mapping, video_options_from_args(args), lora_rank=args.lora_rank, max_videos=args.explain_max,
+                    window=args.explain_window, sanity=args.explain_sanity, device=DEVICE)
+            except Exception as exc:  # noqa: BLE001 - reported, the predictions stay
+                print(f'WARNING: --explain could not run ({type(exc).__name__}: {exc}); predictions are written without it.')
+            predictions.attrs.update(attrs)
     elif args.modality == 'text':
         from inference.text import predict_text
         family = 'bert' if (args.model_str or 'BERT').upper() == 'BERT' else 'gpt2'

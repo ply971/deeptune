@@ -50,9 +50,10 @@ if str(ROOT) not in sys.path:
 _TOOL_WORKERS = ("select_model", "ensemble", "extract_features", "train_feature_head", "analyse_embeddings",
                  # G2: the evaluators run by module name (desktop/tools.TOOLS[...].module); scripts/ is checkout-only
                  "evaluators.video.localization_report", "evaluators.video.report", "evaluators.video.abstention_fit",
-                 "search_videos")  # F1: the Search Videos page
+                 "search_videos",  # F1: the Search Videos page
+                 "export_events")  # F4: Export events (Evaluate & Benchmarks)
 if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", "--track-worker", "--tool-worker",
-                                           "--segment-worker", "--ask-worker"):
+                                           "--segment-worker", "--ask-worker", "--chapters-worker"):
     # PyInstaller's windowed bootloader doesn't reliably pick up
     # PYTHONIOENCODING for this process's stdio the way a plain python.exe
     # does -- confirmed by testing: even with runner.py's env=utf-8 set,
@@ -80,6 +81,9 @@ if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", 
     elif sys.argv[1] == "--ask-worker":  # V1d, the Analyse Video page's Ask card
         import ask
         sys.exit(ask.cli(sys.argv[2:]))
+    elif sys.argv[1] == "--chapters-worker":  # E1, the Analyse Video page's Chapters card
+        import chapters
+        sys.exit(chapters.cli(sys.argv[2:]))
     elif sys.argv[1] == "--tool-worker":  # G1: the frozen build's select_model / ensemble / feature scripts
         import importlib
         if len(sys.argv) < 3 or sys.argv[2] not in _TOOL_WORKERS:
@@ -1848,7 +1852,7 @@ def _build_test_page() -> None:
             dpg.add_input_int(tag='test_batch_size_input', label='Batch size', default_value=16, width=150, min_value=1,
                               min_clamped=True)
             ow.render(co.INFER_OPTIONS, INFER, on_test_options_changed, open_sections=(co.S_TEST,),
-                      sections=(co.S_TEST, co.S_TIMELINE, *co.OVERRIDE_SECTIONS))
+                      sections=(co.S_TEST, co.S_TIMELINE, co.S_EXPLAIN, *co.OVERRIDE_SECTIONS))
             with ui.group(tag='infer_confirm_group', show=False):
                 dpg.add_text(gc.MODEL_OVERRIDE_WARNING, color=WARNING, wrap=850)
                 dpg.add_checkbox(tag='infer_confirm_model_overrides', label='I understand these overrides change the trained '

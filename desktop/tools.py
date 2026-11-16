@@ -59,6 +59,8 @@ TOOLS = {tool.name: tool for tool in (
          checkout_only=True, results=('report.json',)),
     Tool('study_grouper_leakage', 'scripts/study_grouper_leakage.py', co.GROUPER_STUDY_OPTIONS, 'Grouper leakage study',
          checkout_only=True, results=('result.json', 'runs.csv')),
+    Tool('export_events', 'export_events.py', co.EXPORT_EVENTS_OPTIONS, 'Export events', module='export_events',
+         results=('summary_by_label.csv', 'events.csv', 'export.json')),
     # F1, the Search Videos page: one script, three buttons (each sends the library settings and its own card's).
     Tool('search_build', 'search_videos.py', co.SEARCH_LIBRARY_OPTIONS + co.SEARCH_BUILD_OPTIONS, 'Build the search index',
          module='search_videos', out_key='index'),
@@ -117,7 +119,7 @@ def validate_tool(cfg: ToolConfig, leading=()) -> list[str]:
              'timeline_untrimmed': _timeline_experiment_issues, 'run_motion_benchmark': _motion_issues,
              'train_cat_detector': _cat_detector_issues, 'study_grouper_leakage': _grouper_study_issues,
              'search_build': _search_build_issues, 'search_query': _search_query_issues,
-             'search_labels': _search_labels_issues}[cfg.tool]
+             'search_labels': _search_labels_issues, 'export_events': _export_events_issues}[cfg.tool]
     return issues + check(cfg)
 
 
@@ -567,7 +569,7 @@ def feature_sections(out_dir: Path) -> list[Section]:
 
 
 # --- G2: the Evaluate & Benchmarks page ------------------------------------------------------------------------------
-EVALUATE_TOOLS = ('localization_report', 'eval_report', 'abstention_fit', 'run_motion_benchmark', 'timeline_untrimmed',
+EVALUATE_TOOLS = ('export_events', 'localization_report', 'eval_report', 'abstention_fit', 'run_motion_benchmark', 'timeline_untrimmed',
                   'benchmark_mot17_botsort', 'benchmark_mot17_e2e', 'train_cat_detector', 'study_grouper_leakage')
 NOT_FIT_NAMES = ('validation', 'test', 'train')  # abstention_fit.py refuses these as the calibration rows' name
 
@@ -587,6 +589,35 @@ def _localization_issues(cfg: ToolConfig) -> list[str]:
     issues = _exists('Ground-truth segments', cfg.get('ground_truth')) + _exists('Predicted segments', cfg.get('predictions'))
     if not 0 < cfg.get('boundary_tiou') <= 1:
         issues.append('The boundary-error tIoU must be above 0 and at most 1.')
+    return issues
+
+
+def _export_events_issues(cfg: ToolConfig) -> list[str]:
+    """export_events.py's checks (analysis/event_export is torch-free)."""
+    from analysis.event_export import detect_source
+    issues, source = [], cfg.get('source')
+    if source:
+        try:
+            if detect_source(Path(source).expanduser()) == 'labels' and cfg.get('min_score') is not None:
+                issues.append('A label project has no scores: leave Minimum score blank.')
+        except ValueError:
+            issues.append('Events from: choose a timeline run folder, a search results folder or a label project '
+                          '(.json).')
+    for key, label in (('min_duration_sec', 'Minimum length'), ('pad_sec', 'Padding')):
+        if cfg.get(key) < 0:
+            issues.append(f'{label} cannot be negative.')
+    if cfg.get('max_clips') < 1:
+        issues.append('At most this many clips must be at least 1.')
+    if cfg.get('max_side') < 0 or 0 < cfg.get('max_side') < 16:
+        issues.append('Shrink clips to: 0 (keep) or at least 16 px.')
+    if set(cfg.get('labels') or ()) & set(cfg.get('skip_labels') or ()):
+        issues.append('A label cannot be both kept and left out.')
+    from analysis.event_export import used_outputs
+    out = cfg.get('out')
+    used = used_outputs(Path(out).expanduser()) if out else []
+    if used and not cfg.get('overwrite'):
+        issues.append(f'The output folder already holds an export ({", ".join(used)}): choose another folder or tick '
+                      '"Replace an earlier export there".')
     return issues
 
 
