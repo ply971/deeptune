@@ -800,6 +800,24 @@ LOCALIZATION_OPTIONS = (
     Opt('--split', TEXT, 'Name of these rows', 'Recorded with the uncertainty check (default validation).', 'validation'),
 )
 
+# F4: export_events.py (Evaluate & Benchmarks page)
+EXPORT_EVENTS_OPTIONS = (
+    Opt('--source', TEXT, 'Events from', 'A timeline run folder (Test page, --timeline on a folder of videos), a search '
+        'results folder (Search Videos) or a label project file (.json, Label Videos).', None, required=True,
+        browse='folder'),
+    Opt('--out', TEXT, 'Output folder', 'events.csv, the summaries, export.json and clips/ go here.', None,
+        required=True, browse='folder'),
+    Opt('--labels', WORDS, 'Only these labels', 'Blank: every label.', ()),
+    Opt('--skip_labels', WORDS, 'Leave out these labels', 'e.g. Background', ()),
+    Opt('--min_score', OPT_FLOAT, 'Minimum score', 'Timeline confidence or search similarity. Blank: no floor (a label '
+        'project has no scores).', None),
+    Opt('--min_duration_sec', FLOAT, 'Minimum length (s)', 'Leave out shorter events.', 0.0),
+    Opt('--clips', BOOL, 'Cut one MP4 per event', 'OpenCV, no sound, frame-exact.', False),
+    Opt('--pad_sec', FLOAT, 'Padding (s)', 'Added before and after each clip.', 0.0),
+    Opt('--max_clips', INT, 'At most this many clips', 'The first events, in video and time order (default 200).', 200),
+    Opt('--max_side', INT, 'Shrink clips to (px)', 'Longer side at most this; 0 keeps the size.', 0),
+)
+
 # evaluators/video/abstention_fit.py
 ABSTENTION_FIT_OPTIONS = (
     Opt('--checkpoint', TEXT, 'Run weights', "The run's model_weights.pth; cli_arguments.json beside it supplies the "

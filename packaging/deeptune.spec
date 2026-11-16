@@ -98,6 +98,8 @@ hiddenimports = [
     "analysis.unsupervised", "analysis.timeline",
     # F1: the Search Videos page (search_videos imports the SigLIP embedder lazily)
     "search_videos", "analysis.video_search", "analysis.siglip_embedder",
+    # F4 / F2: event export and label projects
+    "export_events", "analysis.event_export", "analysis.labelling",
 ]
 
 for _pkg in COLLECT_ALL_PACKAGES:

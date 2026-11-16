@@ -1098,6 +1098,23 @@ revision, each moment) and `thumbnails/`, or `labels.csv` / `.json`; and `search
 from a local folder or the Hugging Face cache and are not downloaded without `--allow_download` (about 3.5 GB).
 The app's **Search Videos** page drives all of it.
 
+## Export events from many videos at once
+
+```bash
+# a trained model over a whole folder, then every event as a row and an MP4
+python infer.py --modality video --checkpoint runs/model/model_weights.pth --df D:/videos --timeline --out runs/tl
+python export_events.py --source runs/tl --out runs/events --skip_labels Background --min_score 0.6 --clips --pad_sec 1
+```
+
+`export_events.py` reads a timeline run, a search result (`search_videos.py`) or a label project (the app's
+**Label Videos** page, confirmed segments only) and writes `events.csv` (event, label, video, start, end, length,
+score, clip), `summary_by_label.csv` (events, total and mean seconds, videos, mean score),
+`summary_by_video.csv` (seconds and share of each label per video; timeline labels may overlap, so shares can add
+up to more than 1) and `export.json` (`"kind": "model_output"` for timeline and search events). `--clips` cuts one
+MP4 per event with OpenCV (frame-exact by frame index, no sound, `--pad_sec`, `--max_side`, at most
+`--max_clips`); a clip that cannot be cut is listed with its reason. Filters: `--labels`, `--skip_labels`,
+`--min_score`, `--min_duration_sec`. The app's Evaluate & Benchmarks page has it as **Export events**.
+
 ## Label your own videos (desktop app)
 
 The app's **Label Videos** page turns your videos into training data: mark time ranges with labels while
