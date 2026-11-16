@@ -34,12 +34,15 @@ from desktop.runner import RunHandle, start_tool_run, tool_argv
 PREFIX = {'select_model': 'sel', 'ensemble': 'ens', 'extract_features': 'feat', 'train_feature_head': 'probe',
           'analyse_embeddings': 'emb', 'localization_report': 'loc', 'eval_report': 'evrep', 'abstention_fit': 'absfit',
           'run_motion_benchmark': 'motion', 'timeline_untrimmed': 'tlx', 'benchmark_mot17_botsort': 'motpub',
-          'benchmark_mot17_e2e': 'mote2e', 'train_cat_detector': 'cat', 'study_grouper_leakage': 'grp'}
+          'benchmark_mot17_e2e': 'mote2e', 'train_cat_detector': 'cat', 'study_grouper_leakage': 'grp',
+          **{tool: 'srch' for tool in tools.SEARCH_TOOLS}}  # F1: one prefix; each card holds different flags
 PAGE = {'select_model': 'select', 'ensemble': 'ensemble', 'extract_features': 'features', 'train_feature_head': 'features',
-        'analyse_embeddings': 'features', **{tool: 'evaluate' for tool in tools.EVALUATE_TOOLS}}
-LOG = {'select': 'select_log', 'ensemble': 'ensemble_log', 'features': 'features_log', 'evaluate': 'evaluate_log'}
+        'analyse_embeddings': 'features', **{tool: 'evaluate' for tool in tools.EVALUATE_TOOLS},
+        **{tool: 'search' for tool in tools.SEARCH_TOOLS}}
+LOG = {'select': 'select_log', 'ensemble': 'ensemble_log', 'features': 'features_log', 'evaluate': 'evaluate_log',
+       'search': 'search_log'}
 RESULTS = {'select': 'select_results_container', 'ensemble': 'ensemble_results_container', 'features': 'features_results_container',
-           'evaluate': 'evaluate_results_container'}
+           'evaluate': 'evaluate_results_container', 'search': 'search_results_container'}
 
 
 # G2: the Evaluate & Benchmarks page. Cards group the tools; each tool has its own collapsible block.
@@ -77,7 +80,10 @@ EVALUATE_BUTTON = {'localization_report': 'Score segments', 'eval_report': 'Writ
                    'train_cat_detector': 'Train', 'study_grouper_leakage': 'Run study'}
 COMMAND_TAG = {'select_model': 'select_command', 'ensemble': 'ensemble_command',
                **{tool: f'{tool}_command' for tool in ('extract_features', 'train_feature_head', 'analyse_embeddings',
-                                                       *tools.EVALUATE_TOOLS)}}
+                                                       *tools.EVALUATE_TOOLS, *tools.SEARCH_TOOLS)}}
+SEARCH_BUTTON = {'search_build': 'Add to index', 'search_query': 'Search', 'search_labels': 'Label videos'}
+SEARCH_THUMB = 'search_thumb_{}'  # static textures of the moments shown
+_search_textures: list = []  # the ones made by the last render_search, deleted before the next
 
 
 @dataclass
@@ -213,6 +219,9 @@ def shutdown() -> None:
 
 # --- results ----------------------------------------------------------------------------------------------------------
 def show_results(tool: str, out: Path) -> None:
+    if tool in tools.SEARCH_TOOLS:
+        render_search(out)
+        return
     reader = {'select_model': tools.selection_sections, 'ensemble': tools.ensemble_sections,
               'extract_features': tools.feature_sections, 'train_feature_head': tools.probe_sections,
               'analyse_embeddings': tools.embedding_analysis_sections}.get(tool, lambda out: tools.tool_sections(tool, out))
@@ -278,6 +287,9 @@ def _update_buttons() -> None:
         dpg.configure_item(f'{tool}_start_button', enabled='evaluate' not in _running)
     dpg.configure_item('eval_report_compare_button', enabled='evaluate' not in _running)
     dpg.configure_item('evaluate_stop_button', enabled='evaluate' in _running)
+    for tool in tools.SEARCH_TOOLS:
+        dpg.configure_item(f'{tool}_start_button', enabled='search' not in _running)
+    dpg.configure_item('search_stop_button', enabled='search' in _running)
 
 
 def _select_checked() -> bool:
@@ -363,6 +375,66 @@ def on_fill_runs(sender: Any = 0, app_data: Any = None) -> None:
     dpg.set_value(ow.tag('ens', spec), '\n'.join(members))
     _shell.set_status(f'{len(members)} video run(s) with weights found. Remove the ones you do not want.', _colors().success)
     on_changed()
+
+
+# --- F1: Search Videos --------------------------------------------------------------------------------------------------
+def start_search(tool: str) -> bool:
+    """A search or label run with no results folder chosen gets <index>/results/<time>, filled in where the user sees it,
+    so the results view knows where to read."""
+    if tool != 'search_build' and not config(tool).get('out') and config(tool).get('index'):
+        folder = Path(config(tool).get('index')).expanduser() / 'results' / time.strftime('%Y%m%d_%H%M%S')
+        dpg.set_value(ow.tag(PREFIX[tool], co.by_key(co.SEARCH_LIBRARY_OPTIONS)['out']), str(folder))
+        on_changed()
+    return start(tool)
+
+
+def _show_moment(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    """Open the moment in Analyse Video's preview at its start."""
+    from desktop import analyse_page
+    path, seconds = user_data
+    nav = 'nav_analyse'
+    callback = dpg.get_item_callback(nav) if dpg.does_item_exist(nav) else None
+    if callback is not None:
+        callback(nav, True, 'analyse')
+    problem = analyse_page.preview_at(path, seconds)
+    if problem:
+        _shell.set_status(problem, _colors().warning)
+    else:
+        _shell.set_status(f'Showing {Path(path).name} from {seconds:.1f} s', _colors().success)
+
+
+def render_search(out: Path) -> None:
+    """The search's header and labels (desktop/tools.search_sections), then each moment with its thumbnail and a
+    button that shows it in Analyse Video."""
+    container, colors = RESULTS['search'], _colors()
+    render_sections(container, tools.search_sections(out), colors, f'Nothing to show yet in {out}.')
+    _, moments = tools.read_search_results(out)
+    while _search_textures:  # every one made last time, even after a moment that had no picture
+        tag = _search_textures.pop()
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+    for i, m in enumerate(moments):
+        with ui.group(horizontal=True, parent=container):
+            shown = False
+            if m.thumbnail is not None:
+                try:
+                    width, height, _, data = dpg.load_image(str(m.thumbnail))
+                    dpg.add_static_texture(width, height, data, tag=SEARCH_THUMB.format(i), parent='preview_textures')
+                    _search_textures.append(SEARCH_THUMB.format(i))
+                    scale = min(1.0, 160 / max(width, height))
+                    dpg.add_image(SEARCH_THUMB.format(i), width=round(width * scale), height=round(height * scale))
+                    shown = True
+                except Exception:  # noqa: BLE001 - an unreadable thumbnail is skipped, not a crash
+                    pass
+            if not shown:
+                dpg.add_text('(no picture)', color=colors.muted)
+            with ui.group():
+                match = '' if m.match_prob is None else f'   match {m.match_prob:.0%}'
+                dpg.add_text(f'{m.rank}. {m.video}   {m.start_sec:.1f}-{m.end_sec:.1f} s   best at {m.peak_sec:.1f} s',
+                             color=colors.analysis)
+                dpg.add_text(f'score {m.score:.3f}{match}', color=colors.muted)
+                dpg.add_button(label='Show in Analyse Video', callback=_show_moment, user_data=(m.path, m.start_sec))
+        dpg.add_spacer(height=4, parent=container)
 
 
 # --- building ---------------------------------------------------------------------------------------------------------
@@ -519,4 +591,42 @@ def build(shell) -> None:
                          color=colors.muted, wrap=850)
             with ui.child_window(tag=RESULTS['evaluate'], height=420, horizontal_scrollbar=True):
                 dpg.add_text('Reports, tables and benchmark scores appear here.', color=colors.muted)
+
+    with ui.group(tag='page_search', show=False):
+        shell.heading('Search videos', 'Find moments in your videos by describing them, or by an example picture, and '
+                                       'label videos with your own class names. No training: SigLIP compares pictures '
+                                       'and words. Results are model output, not checked.')
+        with shell.card('YOUR LIBRARY'):
+            ow.render(co.SEARCH_LIBRARY_OPTIONS, 'srch', on_changed, headers=False)
+        dpg.add_spacer(height=10)
+        cards = (('search_build', '1. ADD VIDEOS TO THE INDEX', co.SEARCH_BUILD_OPTIONS,
+                  'One frame per second is turned into numbers the search compares. Do this once per folder; later only '
+                  'new or changed videos are processed.'),
+                 ('search_query', '2. FIND MOMENTS', co.SEARCH_QUERY_OPTIONS,
+                  'Describe what you are looking for, or give an example picture or a frame of a video.'),
+                 ('search_labels', '3. LABEL VIDEOS WITHOUT TRAINING', co.SEARCH_LABEL_OPTIONS,
+                  'Give a few class names; each video gets the ones that fit it best.'))
+        for tool, title, specs, intro in cards:
+            with shell.card(title):
+                dpg.add_text(intro, color=colors.muted, wrap=850)
+                ow.render(specs, 'srch', on_changed, headers=False)
+                _launch_row(f'search_{tool}', [(f'{tool}_start_button', SEARCH_BUTTON[tool],
+                                                lambda s, a, u: start_search(u), tool, True)])
+                _command(COMMAND_TAG[tool])
+            dpg.add_spacer(height=10)
+        with shell.card('STATUS'):
+            with ui.group(horizontal=True):
+                dpg.add_button(tag='search_stop_button', label='Stop', callback=lambda: stop('search'), enabled=False)
+                dpg.add_text('Elapsed  00:00:00', tag='search_elapsed', color=colors.muted)
+            dpg.add_text('', tag='search_status', color=colors.analysis, wrap=850)
+        dpg.add_spacer(height=10)
+        _log_card('search', lambda: (_running['search'].out if 'search' in _running else
+                                     tools.output_folder(config('search_query')) or tools.output_folder(config('search_build'))))
+        dpg.add_spacer(height=10)
+        with shell.card('RESULTS'):
+            with ui.group(horizontal=True):
+                dpg.add_button(label='Show last search or labels', callback=on_refresh, user_data='search_query')
+                dpg.add_button(label='Show the index', callback=on_refresh, user_data='search_build')
+            with ui.child_window(tag=RESULTS['search'], height=520, horizontal_scrollbar=True):
+                dpg.add_text('Moments, with a picture each, appear here.', color=colors.muted)
     on_changed()

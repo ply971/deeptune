@@ -155,6 +155,14 @@ and screen-reader support remain limited by Dear PyGui.
     study** (`scripts/study_grouper_leakage.py`: grouped vs random validation on cached features). These run from a
     source checkout only (`scripts/` is not packaged; the packaged app says so instead of starting them). They
     use the GPU for minutes to hours.
+- **Search Videos** (F1) - find moments by describing them ("a person falls off a bike"), by an example picture,
+  or by a frame of another video, and label videos with your own class names, with no training
+  (`search_videos.py`, SigLIP). *Your library*: the index folder, the results folder (blank: a new folder under
+  the index), the model and device. *1. Add videos to the index*: files or folders, one per line; only new or
+  changed videos are processed, deleted ones leave the index. *2. Find moments*: the results show one picture per
+  moment with its time, score and (for a description) the model's approximate match probability, and **Show in Analyse Video** opens the moment in that page's
+  preview. *3. Label videos without training*: each video gets the given class names ranked. Results are model
+  output, not checked.
 
 The sidebar's **Device** applies to every run started from the app: `auto` (the GPU when there is one),
 `cpu` (hides the GPU from the run with `CUDA_VISIBLE_DEVICES=-1`), or `cuda:N`. Every log starts with the device

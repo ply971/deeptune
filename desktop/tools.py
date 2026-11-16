@@ -59,7 +59,15 @@ TOOLS = {tool.name: tool for tool in (
          checkout_only=True, results=('report.json',)),
     Tool('study_grouper_leakage', 'scripts/study_grouper_leakage.py', co.GROUPER_STUDY_OPTIONS, 'Grouper leakage study',
          checkout_only=True, results=('result.json', 'runs.csv')),
+    # F1, the Search Videos page: one script, three buttons (each sends the library settings and its own card's).
+    Tool('search_build', 'search_videos.py', co.SEARCH_LIBRARY_OPTIONS + co.SEARCH_BUILD_OPTIONS, 'Build the search index',
+         module='search_videos', out_key='index'),
+    Tool('search_query', 'search_videos.py', co.SEARCH_LIBRARY_OPTIONS + co.SEARCH_QUERY_OPTIONS, 'Search videos',
+         module='search_videos'),
+    Tool('search_labels', 'search_videos.py', co.SEARCH_LIBRARY_OPTIONS + co.SEARCH_LABEL_OPTIONS, 'Label videos (zero-shot)',
+         module='search_videos'),
 )}
+SEARCH_TOOLS = ('search_build', 'search_query', 'search_labels')
 
 
 @dataclass
@@ -107,7 +115,9 @@ def validate_tool(cfg: ToolConfig, leading=()) -> list[str]:
              'localization_report': _localization_issues, 'abstention_fit': _abstention_fit_issues,
              'benchmark_mot17_botsort': _mot17_issues, 'benchmark_mot17_e2e': _mot17_issues,
              'timeline_untrimmed': _timeline_experiment_issues, 'run_motion_benchmark': _motion_issues,
-             'train_cat_detector': _cat_detector_issues, 'study_grouper_leakage': _grouper_study_issues}[cfg.tool]
+             'train_cat_detector': _cat_detector_issues, 'study_grouper_leakage': _grouper_study_issues,
+             'search_build': _search_build_issues, 'search_query': _search_query_issues,
+             'search_labels': _search_labels_issues}[cfg.tool]
     return issues + check(cfg)
 
 
@@ -738,3 +748,147 @@ def file_sections(folder: Path, names) -> list[Section]:
 def tool_sections(tool: str, out_dir: Path) -> list[Section]:
     """The results view of an Evaluate & Benchmarks tool."""
     return file_sections(out_dir, TOOLS[tool].results)
+
+
+# --- F1: the Search Videos page ----------------------------------------------------------------------------------------
+# The same checks search_videos.py makes before loading a model, without importing it (the GUI never imports torch).
+SEARCH_INDEX_FILE = 'index.json'  # analysis/video_search.INDEX_FILE
+
+
+def _index_issues(cfg: ToolConfig) -> list[str]:
+    index = cfg.get('index')
+    if index and not (Path(index).expanduser() / SEARCH_INDEX_FILE).is_file():
+        return [f'No index in {index} yet: add videos to it first (card 1).']
+    return []
+
+
+def _search_build_issues(cfg: ToolConfig) -> list[str]:
+    issues = []
+    add = [a for a in cfg.get('add') if str(a).strip()]
+    if not add:
+        issues.append('Add at least one video or folder.')
+    for item in add:
+        if not Path(item).expanduser().exists():
+            issues.append(f'Not found: {item}')
+    if not cfg.get('sample_fps') > 0:
+        issues.append('Frames per second must be above 0.')
+    return issues + _at_least(cfg, ['batch_size'])
+
+
+def _search_query_issues(cfg: ToolConfig) -> list[str]:
+    text, image, video = (cfg.get(k) for k in ('text', 'image', 'video'))
+    given = [k for k, v in (('text', text), ('image', image), ('video', video)) if v not in (None, '')]
+    issues = []
+    if len(given) != 1:
+        issues.append('Give one thing to look for: a description, an example image, or a frame of a video.')
+    if text is not None and text != '' and not str(text).strip():
+        issues.append('The description is empty.')
+    if (video not in (None, '')) != (cfg.get('at_sec') is not None):
+        issues.append('A frame of a video needs both the video and the time.')
+    if cfg.get('at_sec') is not None and cfg.get('at_sec') < 0:
+        issues.append('The time must be 0 or more.')
+    for label, path in (('Example image', image), ('Video', video)):
+        if path not in (None, '') and not Path(path).expanduser().is_file():
+            issues.append(f'{label} not found: {path}')
+    if not 0 <= cfg.get('strictness') <= 1:
+        issues.append('Strictness must be between 0 and 1.')
+    if cfg.get('smooth') < 1 or cfg.get('smooth') % 2 == 0:
+        issues.append('Smoothing must be an odd number of samples (1 = off).')
+    if cfg.get('max_gap_sec') < 0:
+        issues.append('The join gap must be 0 or more.')
+    return issues + _at_least(cfg, ['top_k']) + _index_issues(cfg)
+
+
+def search_class_names(classes: Optional[str]) -> list[str]:
+    return [c.strip() for c in str(classes or '').split(',') if c.strip()]
+
+
+def _search_labels_issues(cfg: ToolConfig) -> list[str]:
+    classes, file = cfg.get('classes'), cfg.get('classes_file')
+    issues = []
+    if bool(classes) == bool(file):
+        issues.append('Give the class names, or a file of them (not both).')
+    elif classes:
+        names = search_class_names(classes)
+        if len(names) < 2:
+            issues.append('Give at least two class names.')
+        elif len(set(names)) != len(names):
+            issues.append('Class names must be unique.')
+    elif not Path(file).expanduser().is_file():
+        issues.append(f'Class file not found: {file}')
+    templates = [t for t in cfg.get('templates') if str(t).strip()]
+    if not templates or not all('{}' in t for t in templates):
+        issues.append('Each prompt template needs {} where the class name goes.')
+    return issues + _index_issues(cfg)
+
+
+@dataclass
+class SearchMoment:
+    rank: int
+    video: str
+    path: str
+    start_sec: float
+    end_sec: float
+    peak_sec: float
+    score: float
+    match_prob: Optional[float]
+    thumbnail: Optional[Path]
+
+
+def read_search_results(out_dir: Path) -> tuple[Optional[dict], list[SearchMoment]]:
+    """search_results.json -> (the run's header, its moments); (None, []) when the folder has none."""
+    data = read_json(Path(out_dir) / 'search_results.json')
+    if not data:
+        return None, []
+    moments = []
+    for m in _list(data.get('moments')):
+        m = _dict(m)
+        thumb = m.get('thumbnail')
+        moments.append(SearchMoment(int(m.get('rank', 0)), str(m.get('video', '')), str(m.get('path', '')),
+                                    float(m.get('start_sec', 0.0)), float(m.get('end_sec', 0.0)),
+                                    float(m.get('peak_sec', 0.0)), float(m.get('score', 0.0)),
+                                    None if m.get('match_prob') is None else float(m['match_prob']),
+                                    Path(thumb) if thumb and Path(thumb).is_file() else None))
+    return data, moments
+
+
+def search_query_text(data: dict) -> str:
+    q = _dict(data.get('query'))
+    if q.get('type') == 'text':
+        return f'"{q.get("text", "")}"'
+    if q.get('type') == 'image':
+        return f'looks like {Path(str(q.get("image", ""))).name}'
+    return f'looks like {Path(str(q.get("video", ""))).name} at {number(q.get("at_sec"))} s'
+
+
+def search_sections(out_dir: Path) -> list[Section]:
+    """Labels (labels.json) as a table; a search's header (its moments are drawn with thumbnails by the page)."""
+    out_dir, sections = Path(out_dir), []
+    index = read_json(out_dir / SEARCH_INDEX_FILE)
+    if index:
+        videos, failed = _dict(index.get('videos')), _dict(index.get('failed'))
+        model = _dict(index.get('model'))
+        hours = sum(float(_dict(v).get('duration_sec') or 0) for v in videos.values()) / 3600
+        rows = [('Videos in the index', len(videos)), ('Hours of video', f'{hours:.2f}'),
+                ('Frames per second embedded', index.get('sample_fps')), ('Model', model.get('name')),
+                ('Could not be read', len(failed))]
+        table = pd.DataFrame([{'file': k, 'problem': v} for k, v in list(failed.items())[:200]]) if failed else None
+        sections.append(Section('Index', rows, table=table, path=out_dir / SEARCH_INDEX_FILE))
+    labels = read_json(out_dir / 'labels.json')
+    if labels:
+        table = pd.DataFrame(_list(labels.get('videos')))
+        keep = [c for c in table.columns if c not in ('path', 'video_id')]
+        sections.append(Section(f"Zero-shot labels for {len(table)} video(s): {', '.join(_list(labels.get('classes')))}",
+                                table=table[keep] if keep else table, path=out_dir / 'labels.json',
+                                notes=['share: how the given classes compare with each other for that video (they sum '
+                                       'to 1, so it is high even when no class fits); match_prob: SigLIP\'s approximate '
+                                       'probability that the best class matches. Model output, not checked labels.']))
+    data, moments = read_search_results(out_dir)
+    if data:
+        rows = [('Looked for', search_query_text(data)), ('Videos searched', data.get('videos_searched')),
+                ('Moments found', len(moments)), ('Model', data.get('model'))]
+        sections.append(Section('Search', rows, path=out_dir / 'search_results.json', notes=[
+            'score: similarity to what you asked for (higher is closer). Moments stand out for this search over the '
+            'whole index, so the closest frames are listed even when nothing really matches; for a description, '
+            'match is the model\'s own probability that the best frame fits it. Model output, not checked results.']))
+    return sections

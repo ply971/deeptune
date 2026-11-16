@@ -970,3 +970,51 @@ CAT_DETECTOR_OPTIONS = (
     Opt('--exclude-image', WORDS, 'Images to leave out', 'Image IDs known to be unavailable; logged, with no replacement.',
         (), repeat=True),
 )
+
+# search_videos.py (F1, the Search Videos page). One widget prefix for all of them; each card's button sends the
+# library settings plus that card's own (desktop/tools.TOOLS['search_build' | 'search_query' | 'search_labels']).
+SEARCH_LIBRARY_OPTIONS = (
+    Opt('--index', TEXT, 'Index folder', 'Where the searchable index of your videos is kept. Build it once; adding '
+        'more videos later only embeds the new ones.', None, required=True, browse='folder'),
+    Opt('--out', TEXT, 'Results folder', 'Search and label results go here (blank: <index>/results/<time>).', None,
+        browse='folder'),
+    Opt('--model', TEXT, 'SigLIP model', "Hugging Face id or local folder (blank: the index's model, else "
+        'google/siglip-so400m-patch14-384, Apache-2.0).', None, browse='folder'),
+    Opt('--device', CHOICE, 'Device', 'auto (default): the GPU when there is one.', 'auto', ('auto', 'cpu', 'cuda')),
+    Opt('--allow_download', BOOL, 'Allow downloading the model', 'About 3.5 GB into the Hugging Face cache, only when '
+        'the weights are not on this computer.', False),
+)
+SEARCH_BUILD_OPTIONS = (
+    Opt('--add', LINES, 'Videos or folders to add', 'One file or folder per line. Only new or changed videos are '
+        'embedded; deleted ones leave the index.', (), browse='folder'),
+    Opt('--recursive', BOOL, 'Include subfolders', '', False),
+    Opt('--sample_fps', FLOAT, 'Frames per second', 'Embedded per second of video (default 1). Fixed once the index '
+        'exists.', 1.0),
+    Opt('--batch_size', INT, 'Batch size', 'Frames per model call (default 16). Lower it if memory runs out.', 16),
+    Opt('--no_prune', BOOL, 'Keep deleted videos in the index', '', False),
+)
+SEARCH_QUERY_OPTIONS = (
+    Opt('--text', TEXT, 'Describe what to find', 'In English, e.g. "a person falls off a bike".', None),
+    Opt('--image', TEXT, 'Or an example image', 'Find moments that look like this picture.', None, browse='file'),
+    Opt('--video', TEXT, 'Or a frame of a video', 'With the time below.', None, browse='file'),
+    Opt('--at_sec', OPT_FLOAT, 'Time of that frame (s)', '', None),
+    Opt('--top_k', INT, 'Moments to show', 'Default 20.', 20),
+    Opt('--strictness', FLOAT, 'Strictness (0-1)', 'How far above the typical frame, towards the best one, a frame '
+        'must score to count (default 0.5). Higher: fewer, tighter moments.', 0.5),
+    Opt('--smooth', INT, 'Smoothing (samples)', 'Running median before grouping (odd; 1 = off; default 3).', 3),
+    Opt('--max_gap_sec', FLOAT, 'Join hits closer than (s)', 'Default 1.', 1.0),
+    Opt('--no_thumbnails', BOOL, 'No thumbnails', 'Skip saving one picture per moment.', False),
+)
+SEARCH_LABEL_OPTIONS = (
+    Opt('--classes', TEXT, 'Class names', 'Comma-separated, e.g. "cooking, cycling, swimming".', None),
+    Opt('--classes_file', TEXT, 'Or a file of class names', 'One per line (a CSV: its first column).', None,
+        browse='file'),
+    Opt('--templates', LINES, 'Prompt templates', 'One per line; {} becomes the class name. Their embeddings are '
+        'averaged.', ('{}', 'a photo of {}.', 'a video frame of {}.')),
+)
+# One section per card: the cards share the 'srch' prefix, so their widget groups need different section tags.
+SEARCH_LIBRARY_OPTIONS, SEARCH_BUILD_OPTIONS, SEARCH_QUERY_OPTIONS, SEARCH_LABEL_OPTIONS = (
+    tuple(replace(opt, section=section) for opt in group) for section, group in (
+        ('Search library', SEARCH_LIBRARY_OPTIONS), ('Add videos', SEARCH_BUILD_OPTIONS),
+        ('Find moments', SEARCH_QUERY_OPTIONS), ('Label videos', SEARCH_LABEL_OPTIONS)))
+SEARCH_OPTIONS = SEARCH_LIBRARY_OPTIONS + SEARCH_BUILD_OPTIONS + SEARCH_QUERY_OPTIONS + SEARCH_LABEL_OPTIONS

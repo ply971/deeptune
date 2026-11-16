@@ -57,6 +57,7 @@ def _parsers():
     import infer
     import ask
     import segment
+    import search_videos
     import select_model
     import track
     import train_feature_head
@@ -71,7 +72,8 @@ def _parsers():
             'train_feature_head.py': train_feature_head.build_parser(), 'track.py': track.get_parser(),
             'analyse_embeddings.py': analyse_embeddings.build_parser(),
             'segment.py': segment.get_parser(),  # V1c: the Analyse page's Segment card
-            'ask.py': ask.get_parser()}  # V1d: the Analyse page's Ask card
+            'ask.py': ask.get_parser(),  # V1d: the Analyse page's Ask card
+            'search_videos.py': search_videos.get_parser()}  # F1: the Search Videos page
 
 
 PARSERS = _parsers()
@@ -84,13 +86,13 @@ SPECS = {'deeptune.py': co.DEEPTUNE_OPTIONS, 'infer.py': co.INFER_OPTIONS, 'sele
          'timeline_untrimmed.py': co.TIMELINE_EXPERIMENT_OPTIONS, 'benchmark_mot17_botsort.py': co.MOT17_BOTSORT_OPTIONS,
          'benchmark_mot17_e2e.py': co.MOT17_E2E_OPTIONS, 'train_cat_detector.py': co.CAT_DETECTOR_OPTIONS,
          'study_grouper_leakage.py': co.GROUPER_STUDY_OPTIONS,
-         'segment.py': co.SEGMENT_OPTIONS, 'ask.py': co.ASK_OPTIONS}
+         'segment.py': co.SEGMENT_OPTIONS, 'ask.py': co.ASK_OPTIONS, 'search_videos.py': co.SEARCH_OPTIONS}
 PAGE_PREFIXES = {'deeptune.py': 'dt', 'infer.py': 'infer', 'select_model.py': 'sel', 'ensemble.py': 'ens',
                  'extract_features.py': 'feat', 'train_feature_head.py': 'probe', 'track.py': 'track',
                  'analyse_embeddings.py': 'emb', 'localization_report.py': 'loc', 'report.py': 'evrep',
                  'abstention_fit.py': 'absfit', 'run_motion_benchmark.py': 'motion', 'timeline_untrimmed.py': 'tlx',
                  'benchmark_mot17_botsort.py': 'motpub', 'benchmark_mot17_e2e.py': 'mote2e', 'train_cat_detector.py': 'cat',
-                 'study_grouper_leakage.py': 'grp', 'segment.py': 'seg', 'ask.py': 'ask'}
+                 'study_grouper_leakage.py': 'grp', 'segment.py': 'seg', 'ask.py': 'ask', 'search_videos.py': 'srch'}
 TOOL = {'select_model.py': 'select_model', 'ensemble.py': 'ensemble', 'extract_features.py': 'extract_features',
         'train_feature_head.py': 'train_feature_head', 'analyse_embeddings.py': 'analyse_embeddings',
         'localization_report.py': 'localization_report', 'report.py': 'eval_report', 'abstention_fit.py': 'abstention_fit',
@@ -244,6 +246,10 @@ class Studio:
             writer.write(np.full((48, 64, 3), value * 10, dtype=np.uint8))
         writer.release()
         self.clip = t / 'videos' / 'clip.mp4'
+        cv2.imwrite(str(t / 'example.jpg'), np.full((16, 16, 3), 128, dtype=np.uint8))
+        (t / 'search_ready').mkdir()
+        (t / 'search_ready' / 'index.json').write_text('{}', encoding='utf-8')
+        (t / 'classes.txt').write_text('cooking' + chr(10) + 'cycling' + chr(10), encoding='utf-8')
         run = t / 'runs' / 'deeptune-1'
         (run / 'trainval_output_x').mkdir(parents=True)
         (run / 'data_splits_x').mkdir()
@@ -283,6 +289,12 @@ class Studio:
             ('train_cat_detector.py', 'data'): str(t / 'pets'),
             ('study_grouper_leakage.py', 'features'): str(t / 'features'), ('study_grouper_leakage.py', 'df'): str(t / 'rows.csv'),
             ('study_grouper_leakage.py', 'test_df'): str(t / 'rows.csv'),
+            # F1: paths the Search Videos cards check for, two classes, templates with {}
+            ('search_videos.py', 'index'): str(t / 'search_index'), ('search_videos.py', 'out'): str(t / 'search_out'),
+            ('search_videos.py', 'add'): [str(t / 'videos')],
+            ('search_videos.py', 'image'): str(t / 'example.jpg'), ('search_videos.py', 'video'): str(self.clip),
+            ('search_videos.py', 'classes'): 'cooking,cycling', ('search_videos.py', 'classes_file'): str(t / 'classes.txt'),
+            ('search_videos.py', 'templates'): ['a photo of {}.', '{}'], ('search_videos.py', 'smooth'): 5,
         }
         if key == 'out' and entry in TOOL:  # an output folder is created when the run starts: keep it under tmp
             return str(t / f'{TOOL[entry]}_out')
@@ -417,6 +429,36 @@ class Studio:
         if active is not None:
             active.handle.thread.join(timeout=10)
         return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_ask_message'))
+
+    # --- search_videos.py: the Search Videos page (F1), three cards with one button each --------------------------------
+    # The library settings go with every button; they are tried with Add to index (no index needs to exist yet).
+    def search_context(self, key):
+        t = self.tmp
+        if key in {o.key for o in co.SEARCH_LABEL_OPTIONS}:
+            base = {'index': str(t / 'search_ready'), 'out': str(t / 'search_out'), 'classes': 'cooking,cycling'}
+            return 'search_labels', ({k: v for k, v in base.items() if k != 'classes'} if key == 'classes_file' else base)
+        if key in {o.key for o in co.SEARCH_QUERY_OPTIONS}:
+            base = {'index': str(t / 'search_ready'), 'out': str(t / 'search_out'), 'text': 'a dog'}
+            if key in ('image', 'video', 'at_sec'):
+                base.pop('text')
+                base.update({'video': str(self.clip), 'at_sec': 0.5} if key in ('video', 'at_sec') else {})
+            return 'search_query', base
+        return 'search_build', {'index': str(t / 'search_index'), 'add': [str(t / 'videos')]}
+
+    def press_search(self, key, set_control=None):
+        from desktop import option_widgets as ow
+        tool, values = self.search_context(key)
+        pages = self.tool_pages
+        pages._running.clear()
+        ow.apply(co.SEARCH_OPTIONS, 'srch', values)
+        if set_control is not None:
+            set_control()
+        self.captured.clear()
+        pages.start_search(tool)
+        run = pages._running.pop('search', None)
+        if run is not None:
+            run.handle.thread.join(timeout=10)
+        return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('search_status'))
 
     # --- the tool pages ---------------------------------------------------------------------------------------------
     def tool_contexts(self, entry):
@@ -620,6 +662,9 @@ def check_flag(studio, entry, action) -> str:
     if entry == 'ask.py':
         control, expected = binding if binding is not None else (set_control, expected)
         argv, why = studio.press_ask(control)
+        return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
+    if entry == 'search_videos.py':
+        argv, why = studio.press_search(spec.key, set_control)
         return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
     for context in studio.tool_contexts(entry):
         values = dict(context)
