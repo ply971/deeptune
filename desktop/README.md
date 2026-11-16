@@ -141,7 +141,8 @@ and screen-reader support remain limited by Dear PyGui.
   tool's output folder.
   - *Export events from many videos*: **Export events** (`export_events.py`): the events of a timeline run (Test
     page, Timeline on a folder), a search or a label project as one table, summaries per label and per video, and
-    optionally one MP4 per event.
+    optionally one MP4 per event. **Events from** has Folder and File buttons (a label project is a .json file); an
+    output folder an earlier export used needs **Replace an earlier export there**.
   - *Score finished runs*: **Localisation report** (`evaluators/video/localization_report.py`: detection mAP at
     tIoU 0.1-0.9, per-class AP and boundary error of predicted segments against ground truth); **Evaluation
     report** (`evaluators/video/report.py` on an `eval_output_*` folder: grouped bootstrap intervals,

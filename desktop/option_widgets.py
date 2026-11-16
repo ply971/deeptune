@@ -70,7 +70,11 @@ def _widget(prefix: str, opt: co.Opt, callback: Optional[Callable]) -> None:
             dpg.add_input_text(tag=t, label=opt.label, default_value=default, hint=hint, callback=callback,
                                width=-260 if opt.browse else (420 if opt.kind in (co.TEXT, co.WORDS) else 150))
         _tooltip(opt.help)
-        if opt.browse:
+        if opt.browse == 'both':  # a folder or a file (e.g. a run folder or a project .json)
+            for suffix, label, kind in (('', 'Folder', 'folder'), ('_file', 'File', 'file')):
+                dpg.add_button(label=label, tag=f'{t}_browse{suffix}', callback=_on_browse,
+                               user_data={'tag': t, 'lines': opt.kind == co.LINES, 'callback': callback, 'kind': kind})
+        elif opt.browse:
             dpg.add_button(label='Browse', tag=f'{t}_browse', callback=_on_browse,
                            user_data={'tag': t, 'lines': opt.kind == co.LINES, 'callback': callback, 'kind': opt.browse})
 
