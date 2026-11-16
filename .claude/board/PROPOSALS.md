@@ -277,3 +277,6 @@
 ### P-123 · ML Critic · 2026-11-16 · F1 follow-ups (cost S, no new dependencies)
 - Eval: mean-embedding retrieval next to max-over-samples, group-bootstrap CIs for top-5 and mAP, WebLI overlap note. (Done in the F1 fix round.)
 - Search: optional absolute `--min_match_prob` floor for text queries, so "nothing matches" can return nothing and results stop depending on unrelated videos.
+
+### P-124 · ML Critic (via V-074) · 2026-11-16 · chapters quality score
+Before claiming quality, score chapters.py against PySceneDetect (BSD-3, comparator only, not a dependency) on a small licence-checked shot-boundary set: boundary precision/recall/F1 at +-2 frames by cut type, with CIs. Add a grey-level/edge "slides" mode for talks. Cost M. Status: proposed, not started.
