@@ -277,7 +277,7 @@ clip classifier is never used for tracking, segmenting or asking.
   withholds the number if the error model was fitted on a different number of clips.
 
 Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
-over each frame the model saw (Grad-CAM, or gradient x input for transformer backbones), a curve of how much the
+over each frame the model saw (Grad-CAM, or gradient x input for transformer and two-stream models), a curve of how much the
 answer drops when each frame is hidden, and a check against a randomly re-initialised copy of the model. A failed
 check is shown as a warning. **Play heatmap video** plays the heatmap frames in the page's player.
 

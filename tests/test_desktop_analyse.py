@@ -2050,7 +2050,8 @@ def test_read_explanation_states_class_method_frame_and_sanity(tmp_path):
     folder = _explanation(tmp_path, {'sanity_check': {'passed': True, 'rank_correlation': 0.1}})
     view = analyse.read_explanation(tmp_path)
     text = ' '.join(view.lines)
-    assert 'walk (90%)' in text and 'gradient x input' in text and 'frame 7' in text and 'of the 16 frames' in text
+    assert 'walk (the predicted class; 90%' in text and 'gradient x input' in text and 'frame 7' in text
+    assert 'of the 16 frames' in text
     assert 'n1' in text and 'Sanity check passed' in text and 'not that it is right' in text and not view.warnings
     assert (view.sheet, view.curve, view.overlay) == (folder / 'saliency_sheet.png', folder / 'temporal_importance.png',
                                                       folder / 'overlay.mp4')
@@ -2119,3 +2120,15 @@ def test_explain_box_on_a_regression_run_is_refused_before_launching(ui, tmp_pat
     ui.dpg.set_value('analyse_explain_checkbox', True)
     dispatch(ui, 'analyse_predict_button')
     assert 'for classification runs' in ui.dpg.get_value('analyse_predict_message')
+
+
+
+def test_read_explanation_words_no_standout_inconclusive_and_disagreement_honestly(tmp_path):
+    _explanation(tmp_path, {'temporal_occlusion': {'most_important_frame': None}, 'agrees_with_single_clip': False,
+                            'single_clip_class': 'run',
+                            'sanity_check': {'status': 'inconclusive', 'reason': 'every random-weight heatmap was blank'}})
+    view = analyse.read_explanation(tmp_path)
+    text, warnings = ' '.join(view.lines), ' '.join(view.warnings)
+    assert 'No single frame of the 16 stands out' in text and 'frame None' not in text
+    assert 'top class is run' in warnings and 'explains the prediction' in warnings
+    assert 'inconclusive' in warnings and 'passed' not in text

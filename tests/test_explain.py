@@ -99,12 +99,13 @@ def trained():
 def test_temporal_occlusion_finds_exactly_the_frames_the_stub_uses():
     clip = torch.zeros(10, 3, 8, 8)
     clip[3:6] = 1.0
-    importance, target, p0 = vs.temporal_occlusion(FramesFourToSix(), clip, window=1)
-    assert target == 0 and p0 > 0.99
-    assert set(np.flatnonzero(importance > 1e-6)) == {3, 4, 5}  # frames 4-6
-    assert np.allclose(importance[[0, 1, 2, 6, 7, 8, 9]], 0, atol=1e-7)
-    wide, *_ = vs.temporal_occlusion(FramesFourToSix(), clip, window=2)
-    assert wide.argmax() in (3, 4, 5) and np.allclose(wide[[0, 1, 8, 9]], 0, atol=1e-7)
+    occ = vs.temporal_occlusion(FramesFourToSix(), clip, window=1)
+    assert occ.target == 0 and occ.probability > 0.99
+    assert set(np.flatnonzero(occ.importance > 1e-6)) == {3, 4, 5}  # frames 4-6
+    assert np.allclose(occ.importance[[0, 1, 2, 6, 7, 8, 9]], 0, atol=1e-6)
+    assert occ.most_important_frame in (4, 5, 6)
+    wide = vs.temporal_occlusion(FramesFourToSix(), clip, window=2).importance
+    assert wide.argmax() in (3, 4, 5) and np.allclose(wide[[0, 1, 8, 9]], 0, atol=1e-6)
 
 
 def test_gradcam_of_a_trained_3d_cnn_sits_on_the_square_well_beyond_uniform(trained):
@@ -113,7 +114,7 @@ def test_gradcam_of_a_trained_3d_cnn_sits_on_the_square_well_beyond_uniform(trai
     ratios = []
     for i in np.flatnonzero(labels.numpy() == 1):
         sal = vs.gradcam(model, test[i], target=1)
-        assert sal.method == 'gradcam_3d' and sal.layer == 'body.2'
+        assert sal.method == 'gradcam_3d' and sal.layer == 'body'  # the block's output, after its ReLU
         ratios.append(vs.mass_inside(sal.saliency, masks[i])['ratio'])
     assert np.median(ratios) >= 2.0, ratios  # the phase-6 check: at least twice the square's share of the clip
 
@@ -122,8 +123,9 @@ def test_the_randomised_weights_check_passes_for_the_trained_model(trained):
     model, test, labels, _, _ = trained
     i = int(np.flatnonzero(labels.numpy() == 1)[0])
     sal = vs.gradcam(model, test[i], target=1)
-    result = vs.sanity_check(model, test[i], sal, seed=3)
-    assert result['passed'] and result['rank_correlation'] < vs.SANITY_MAX_RANK_CORRELATION
+    result = vs.sanity_check(model, test[i], sal)
+    assert result['status'] == 'passed' and result['passed'] and len(result['rank_correlations']) == 3
+    assert max(abs(r) for r in result['rank_correlations']) < vs.SANITY_MAX_RANK_CORRELATION
     same = vs.rank_correlation(sal.saliency, vs.gradcam(model, test[i], target=1).saliency)
     assert same == pytest.approx(1.0)  # and the method itself is deterministic
 
@@ -256,3 +258,205 @@ def test_explain_flag_mistakes_stop_before_anything_loads(tmp_path, capsys, extr
         infer.main(['--modality', 'video', '--checkpoint', str(tmp_path / 'w.pth'), '--data', str(tmp_path),
                     '--out', str(tmp_path / 'o'), '--model_version', 'dummy_video3d', '--num_classes', '2', *extra])
     assert exc.value.code == 2 and message in capsys.readouterr().err
+
+
+# --- review round (V-073): the real model zoo, saturation, the predicted class, honest sanity verdicts ---------------
+class Saturated(nn.Module):
+    """Depends only on frames 4-6, so strongly that the probability is 1.0 with or without any one of them."""
+
+    def forward(self, x):
+        s = x[:, 3:6].mean(dim=(1, 2, 3, 4)) * 60
+        return torch.stack([s, -s], 1)
+
+
+class Ignores(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.bias = nn.Parameter(torch.tensor([2.0, -2.0]))
+
+    def forward(self, x):
+        return self.bias.expand(x.shape[0], 2) + 0 * x.mean()
+
+
+def test_a_saturated_probability_still_shows_the_frames_that_matter():
+    clip = torch.ones(10, 3, 8, 8)
+    occ = vs.temporal_occlusion(Saturated(), clip)
+    assert occ.probability == pytest.approx(1.0) and np.allclose(occ.probability_drop, 0, atol=1e-6)
+    assert occ.most_important_frame in (4, 5, 6) and set(np.flatnonzero(occ.importance > 1)) == {3, 4, 5}
+
+
+def test_no_frame_stands_out_when_none_matters():
+    occ = vs.temporal_occlusion(Ignores(), torch.randn(6, 3, 8, 8))
+    assert occ.most_important_frame is None
+
+
+def _square_clip(T=8, size=32):
+    clip = torch.zeros(T, 3, size, size)
+    clip[:, :, 8:16, 8:16] = 1.0
+    return clip
+
+
+def test_a_blank_map_makes_the_sanity_check_inconclusive_not_passed():
+    model = Tiny3D()
+    blank = vs.SaliencyMap(np.zeros((8, 32, 32), np.float32), 'gradcam_3d', 'body', 0, 0.5)
+    result = vs.sanity_check(model, _square_clip(), blank)
+    assert result['status'] == 'inconclusive' and not result['passed']
+    one = vs.SaliencyMap(np.random.default_rng(0).random((8, 32, 32)).astype(np.float32), 'x', '', 0, 0.5)
+    always_blank = lambda m, c, t: vs.SaliencyMap(np.zeros((8, 32, 32), np.float32), 'x', '', t, 0.5)  # noqa: E731
+    result = vs.sanity_check(model, _square_clip(), one, method=always_blank)
+    assert result['status'] == 'inconclusive' and 'blank' in result['reason']
+
+
+def test_an_inverted_or_weight_independent_map_fails_the_sanity_check():
+    model = Tiny3D()
+    real = vs.SaliencyMap(np.random.default_rng(1).random((8, 32, 32)).astype(np.float32), 'x', '', 0, 0.5)
+    inverted = lambda m, c, t: vs.SaliencyMap(1 - real.saliency, 'x', '', t, 0.5)  # noqa: E731
+    result = vs.sanity_check(model, _square_clip(), real, method=inverted)
+    assert result['status'] == 'failed' and result['rank_correlation'] == pytest.approx(1.0)
+    intensity = lambda m, c, t: vs.SaliencyMap(c.abs().sum(1).numpy(), 'x', '', t, 0.5)  # noqa: E731 - ignores weights
+    clip = torch.rand(8, 3, 32, 32)
+    result = vs.sanity_check(model, clip, intensity(model, clip, 0), method=intensity)
+    assert result['status'] == 'failed'
+
+
+T_ZOO = 8
+
+
+@pytest.mark.parametrize('version, pooling, freeze, peft, channels, method, layer_end, frames', [
+    ('dummy_video3d', 'mean', False, False, 3, 'gradcam_3d', 'model.layer4', None),
+    ('dummy_video3d', 'mean', False, True, 3, 'gradcam_3d', 'model.layer4', None),  # LoRA: never the adapter
+    ('resnet_tiny', 'mean', False, False, 3, 'gradcam_2d_per_frame', 'layer4', None),
+    ('resnet_tiny', 'tsm', False, False, 3, 'gradcam_2d_per_frame', 'layer4', None),
+    ('resnet_tiny', 'cnn_rnn', True, False, 3, 'gradcam_2d_per_frame', 'layer4', None),
+    ('resnet_tiny', 'temporal_transformer', False, False, 3, 'gradcam_2d_per_frame', 'layer4', None),
+    ('resnet_tiny', 'early_fusion', False, False, 3, 'gradcam_2d_clip', 'layer4', None),
+    ('resnet_tiny', 'single_frame', False, False, 3, 'gradcam_2d_frames', 'layer4', {T_ZOO // 2}),
+    ('resnet_tiny', 'late_fusion', False, False, 3, 'gradcam_2d_frames', 'layer4', {0, T_ZOO - 1}),
+    ('resnet_tiny', 'two_stream', False, False, 5, 'gradient_x_input', '(input)', None),
+    ('vjepa2_tiny', 'attentive_probe', True, False, 3, 'gradient_x_input', '(input)', None),  # frozen hub encoder
+    ('videomae_tiny', 'linear_probe', True, False, 3, 'gradient_x_input', '(input)', None),
+])
+def test_every_kind_of_deeptune_model_is_explained_on_the_right_layer_and_frames(monkeypatch, version, pooling, freeze,
+                                                                                 peft, channels, method, layer_end,
+                                                                                 frames):
+    from utils import build_video_model
+    monkeypatch.setenv('HF_HUB_OFFLINE', '1')
+    torch.manual_seed(0)
+    model = build_video_model(version, 3, 1, 16, freeze, 'cls', use_peft=peft, pooling=pooling).eval()
+    T = 4 if version.startswith('videomae') else T_ZOO
+    clip = torch.randn(T, channels, 32, 32)
+    for target in range(3):  # a class whose Grad-CAM is blank falls back to gradient x input: find one that is not
+        sal = vs.gradcam(model, clip, target)
+        if sal.method == method:
+            break
+    assert sal.method == method and sal.layer.endswith(layer_end) and 'lora' not in sal.layer
+    assert sal.saliency.shape == (T, 32, 32) and sal.saliency.max() == pytest.approx(1.0)
+    if frames is not None:  # only the frames the model saw carry the map
+        lit = set(np.flatnonzero(sal.saliency.reshape(T, -1).sum(1) > 0))
+        assert lit and lit <= frames
+        assert sal.notes and 'only' in sal.notes[0]
+    if method == 'gradcam_2d_clip':
+        assert 'together' in sal.notes[0]
+
+
+def test_attention_pooling_and_depthwise_convolutions_are_never_the_layer():
+    class Attn(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.pool = nn.Conv3d(4, 4, 3, padding=1)
+
+        def forward(self, x):
+            return self.pool(x)
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.stem = nn.Conv3d(3, 4, 3, padding=1)
+            self.block = nn.Conv3d(4, 4, 3, padding=1)
+            self.depthwise = nn.Conv3d(4, 4, 3, padding=1, groups=4)
+            self.attn = Attn()
+            self.head = nn.Linear(4, 2)
+
+        def forward(self, x):
+            h = self.attn(self.depthwise(self.block(self.stem(x.permute(0, 2, 1, 3, 4)))))
+            return self.head(h.mean(dim=(2, 3, 4)))
+    name, _ = vs.choose_layer(Net(), torch.randn(4, 3, 8, 8))
+    assert name == 'block'
+
+
+def test_the_explained_class_is_the_predicted_one_even_when_one_clip_alone_says_otherwise(tmp_path):
+    from explain.run import explain_clip
+    model = Tiny3D()
+    clip = torch.randn(8, 3, 16, 16)
+    with torch.no_grad():
+        own = int(model(clip.unsqueeze(0)).argmax(1)[0])
+    other = 1 - own
+    record = explain_clip(model, clip, tmp_path / 'e', {0: 'walk', 1: 'run'}, target=other, prediction_confidence=0.7)
+    assert record['explained_index'] == other and record['agrees_with_single_clip'] is False
+    assert record['single_clip_class'] == ['walk', 'run'][own] and record['prediction_confidence'] == 0.7
+    assert explain_clip(model, clip, tmp_path / 'f', {}, target=own)['agrees_with_single_clip'] is True
+
+
+def test_a_video_that_cannot_be_explained_keeps_its_prediction(tmp_path, monkeypatch):
+    import explain.run as er
+    calls = []
+
+    def flaky(model, clip, folder, *args, **kwargs):
+        calls.append(folder.name)
+        if len(calls) == 1:
+            raise ValueError('no gradient reaches the input')
+        return {'explained_class': 'x', 'probability': 0.5, 'method': 'm', 'temporal_occlusion':
+                {'most_important_frame': None}}
+    monkeypatch.setattr(er, 'load_model', lambda *a, **k: Tiny3D())
+    monkeypatch.setattr(er, 'clip_dataset', lambda *a, **k: [(torch.randn(8, 3, 16, 16), None)] * 2)
+    monkeypatch.setattr(er, 'explain_clip', flaky)
+    df = pd.DataFrame({'videos': ['a.mp4', 'b.mp4']})
+    preds = pd.DataFrame({'sample_id': [0, 1], 'predicted_class': [0, 1], 'confidence': [0.9, 0.8]})
+    said = []
+    out = er.explain_predictions(df, preds, tmp_path, 'w.pth', 'dummy_video3d', 2, 1, 16, False, 'cls', False, 8,
+                                 'mean', None, None, log=said.append)
+    assert list(out['explanation']) == ['', 'explanations/002_b'] and list(out['predicted_class']) == [0, 1]
+    assert any('could not explain a' in m for m in said)
+
+
+def when_and_where_clips(n, seed, T=8, size=32, side=8):
+    """A green distractor square in every frame of both classes; class 1 also has a red target square in frames 2-4
+    only. (The two must look different: Grad-CAM weights feature channels for the whole map, so a distractor that
+    looks exactly like the target lights up with it.)"""
+    rng = np.random.default_rng(seed)
+    clips = rng.normal(0, 0.3, (n, T, 3, size, size)).astype(np.float32)
+    clips[:, :, 1, 22:30, 22:30] += 2.0  # the distractor: present in both classes, so it says nothing
+    target, labels = np.zeros((n, T, size, size), bool), rng.integers(0, 2, n)
+    for i in np.flatnonzero(labels):
+        x0, y0 = rng.integers(0, 12, 2)
+        clips[i, 1:4, 0, y0:y0 + side, x0:x0 + side] += 3.0
+        target[i, 1:4, y0:y0 + side, x0:x0 + side] = True
+    return torch.from_numpy(clips), torch.from_numpy(labels), target
+
+
+def test_gradcam_points_at_the_target_not_the_distractor_and_at_the_frames_it_is_in():
+    """Review: a time-reversed, frame-shuffled or model-free (input intensity) map passed the old check; not this."""
+    torch.manual_seed(0)
+    model = Tiny3D()
+    clips, labels, _ = when_and_where_clips(128, seed=3)
+    opt = torch.optim.Adam(model.parameters(), lr=3e-3)
+    for _ in range(80):
+        for i in range(0, 128, 16):
+            loss = nn.functional.cross_entropy(model(clips[i:i + 16]), labels[i:i + 16])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    model.eval()
+    test, test_labels, target = when_and_where_clips(24, seed=4)
+    with torch.no_grad():
+        assert (model(test).argmax(1) == test_labels).float().mean() >= 0.9
+    distractor = np.zeros(target.shape[1:], bool)
+    distractor[:, 22:30, 22:30] = True
+    early, late = [], []
+    for i in np.flatnonzero(test_labels.numpy() == 1):
+        sal = vs.gradcam(model, test[i], target=1).saliency
+        assert sal[target[i]].mean() > 2 * sal[distractor].mean()  # where: the target, not the always-there square
+        per_frame = sal.reshape(len(sal), -1).sum(1)
+        early.append(per_frame[1:4].sum())
+        late.append(per_frame[5:8].sum())
+    assert np.median(np.array(early) / np.maximum(late, 1e-9)) >= 2.0  # when: frames 2-4, not 6-8

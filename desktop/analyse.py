@@ -466,23 +466,33 @@ def read_explanation(out_dir: Path) -> Optional[ExplanationView]:
     try:
         record = json.loads((folder / 'explanation.json').read_text(encoding='utf-8'))
         occlusion = record['temporal_occlusion']
-        first = (f"Explained class: {record['explained_class']} ({float(record['probability']):.0%}), by "
-                 f"{METHOD_NAMES.get(record['method'], record['method'])}.")
-        second = (f"Most important of the {record['frames']} frames the model saw: frame "
-                  f"{occlusion['most_important_frame']} (hiding it lowers the probability most).")
+        first = (f"Explained class: {record['explained_class']} (the predicted class; {float(record['probability']):.0%} "
+                 f"on the clip explained), by {METHOD_NAMES.get(record['method'], record['method'])}.")
+        frame = occlusion['most_important_frame']
+        second = (f"Most important of the {record['frames']} frames the model saw: frame {frame} (hiding it lowers the "
+                  "answer most)." if frame else
+                  f"No single frame of the {record['frames']} stands out: hiding any one barely changes the answer.")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         view.warnings.append(f'The explanation could not be read: {exc}')
         return view
     view.lines.extend([first, second, *(str(n) for n in record.get('notes') or [])])
+    if record.get('agrees_with_single_clip') is False:
+        view.warnings.append(f"On the one clip explained, the model's top class is {record.get('single_clip_class')}; "
+                             f"the prediction averages several clips or crops and says {record['explained_class']}. "
+                             'The heatmap explains the prediction.')
     sanity = record.get('sanity_check')
     if isinstance(sanity, dict):
-        if sanity.get('passed'):
-            view.lines.append(f"Sanity check passed: a randomly re-initialised model gives a different heatmap "
-                              f"(rank correlation {sanity.get('rank_correlation')}).")
+        status = sanity.get('status') or ('passed' if sanity.get('passed') else 'failed')
+        r = sanity.get('rank_correlation')
+        if status == 'passed':
+            view.lines.append(f"Sanity check passed: randomly re-initialised models give different heatmaps (largest "
+                              f"|rank correlation| {r}; the 0.5 cut-off is a rule of thumb).")
+        elif status == 'inconclusive':
+            view.warnings.append(f"Sanity check inconclusive: {sanity.get('reason') or 'a heatmap was blank'}.")
         else:
-            view.warnings.append(f"Sanity check FAILED: a randomly re-initialised model gives a similar heatmap (rank "
-                                 f"correlation {sanity.get('rank_correlation')}), so this heatmap mostly shows the picture, "
-                                 'not what the model learned.')
+            view.warnings.append(f"Sanity check FAILED: a randomly re-initialised model gives a similar heatmap (|rank "
+                                 f"correlation| {r}), so this heatmap mostly shows the picture, not what the model "
+                                 'learned.')
     view.lines.append('Red = where the output depends most. This shows what the model used, not that it is right.')
     files = record.get('files') or {}
     for attr, key in (('sheet', 'saliency_sheet'), ('curve', 'temporal_importance'), ('overlay', 'overlay')):
