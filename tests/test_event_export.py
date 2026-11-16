@@ -184,3 +184,13 @@ def test_the_core_does_not_import_torch():
                          env={**os.environ, 'PYTHONPATH': str(ROOT)})
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == 'False'
+
+
+def test_a_video_called_0001_keeps_its_id_and_path(tmp_path):
+    from tests.test_labelling import _timeline
+    (tmp_path / 'v').mkdir()
+    clip = write_video(tmp_path / 'v' / '0001.mp4', [('red', 3), ('blue', 3)])
+    _timeline([clip], tmp_path / 'run')
+    ee.export_events(tmp_path / 'run', tmp_path / 'out', log=lambda m: None)
+    events = pd.read_csv(tmp_path / 'out' / 'events.csv', dtype={'video_id': str})
+    assert set(events['video_id']) == {'0001'} and set(events['video']) == {str(clip)}

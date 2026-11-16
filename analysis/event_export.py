@@ -57,7 +57,7 @@ def load_events(source) -> Events:
         record = json.loads((source / 'timeline_run.json').read_text(encoding='utf-8'))
         paths = {v['video_id']: v['video'] for v in record.get('videos', [])}
         durations = {v['video']: v.get('duration_sec') for v in record.get('videos', [])}
-        table = pd.read_csv(source / 'segments.csv')
+        table = pd.read_csv(source / 'segments.csv', dtype={'video-id': str})  # 0001.mp4 keeps its id
         for vid, start, end, label, score in table[['video-id', 't-start', 't-end', 'label', 'score']].itertuples(
                 index=False, name=None):
             rows.append({'label': str(label), 'video': paths.get(str(vid), ''), 'video_id': str(vid),
@@ -74,7 +74,7 @@ def load_events(source) -> Events:
     else:
         from analysis.labelling import CONFIRMED, LabelProject
         project = LabelProject.load(source)
-        ids = project.video_groups()
+        ids = project.video_ids()
         from analysis.labelling import _key
         for s in project.sorted_segments():
             if s.status == CONFIRMED:
