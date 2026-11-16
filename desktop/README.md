@@ -278,7 +278,8 @@ clip classifier is never used for tracking, segmenting or asking.
 
 **Chapters** splits the loaded video where its scene changes. It lists each chapter with a **Go** button that
 plays the video from there, and shows a summary sheet with one thumbnail per chapter. No model and no download are
-needed. Give it a timeline run of the same video to name each chapter by what your model saw.
+needed. It finds cuts between shots whose colours differ; slide changes and black-and-white footage are likely to be
+missed. Give it a timeline run of the same video to name each chapter by what your model saw.
 
 Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
 over each frame the model saw (Grad-CAM, or gradient x input for transformer and two-stream models), a curve of how much the

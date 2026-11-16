@@ -143,7 +143,9 @@ def test_a_timeline_without_this_video_leaves_the_chapters_unlabelled_with_a_war
 
 @pytest.mark.parametrize('extra, message', [
     (['--sample_fps', '0'], 'sample_fps'), (['--threshold', '1.5'], 'threshold'),
-    (['--min_chapter_sec', '-1'], 'min_chapter_sec'), (['--timeline', '.'], 'not a timeline run'),
+    (['--min_chapter_sec', '-1'], 'min_chapter_sec'), (['--min_chapter_sec', 'nan'], 'min_chapter_sec'),
+    (['--sample_fps', 'nan'], 'sample_fps'), (['--threshold', 'nan'], 'threshold'),
+    (['--timeline', '.'], 'not a timeline run'),
 ])
 def test_cli_mistakes_stop_before_anything_is_written(tmp_path, capsys, extra, message):
     import chapters
@@ -166,3 +168,54 @@ def test_the_core_does_not_import_torch():
                          env={**os.environ, 'PYTHONPATH': str(ROOT)})
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == 'False'
+
+
+
+# --- review round (V-074) ---------------------------------------------------------------------------------------------
+def test_fast_cutting_does_not_raise_the_automatic_threshold_above_its_own_cuts(tmp_path):
+    """1 s shots: half of the sampled pairs straddle a cut. A threshold fitted on all changes rose above the cuts."""
+    video = write_scenes(tmp_path / 'fast.mp4', [FPS] * 15)  # 14 cuts, at frames 10, 20, ... 140
+    record = ch.find_chapters(video, tmp_path / 'out', min_chapter_sec=0.5, log=lambda m: None)
+    assert [c['start_frame'] for c in record['chapters']] == list(range(0, 150, FPS))
+    assert record['threshold'] == pytest.approx(ch.THRESHOLD_FLOOR)
+    changes = pd.read_csv(tmp_path / 'out' / 'distances.csv')
+    assert len(changes) == record['cuts_found'] + (changes['change'] <= record['threshold']).sum()
+
+
+def test_auto_threshold_reads_the_noise_within_scenes():
+    within = np.random.default_rng(0).uniform(0.0, 0.08, 40)
+    many_cuts = np.concatenate([within, np.full(40, 0.45)])  # half the pairs straddle a cut
+    assert ch.auto_threshold(many_cuts) < 0.45
+    assert ch.auto_threshold(within) == pytest.approx(ch.THRESHOLD_FLOOR)
+
+
+def test_samples_far_apart_are_halved_until_the_cut_is_on_its_exact_frame(tmp_path):
+    video = write_scenes(tmp_path / 'long.mp4', [1013, 1387], fps=60, size=32)  # samples 300 frames apart
+    record = ch.find_chapters(video, tmp_path / 'out', sample_fps=0.2, log=lambda m: None)
+    assert [c['start_frame'] for c in record['chapters']] == [0, 1013]
+    assert record['cuts_placed_after_halving'] == 1
+    assert record['chapters'][1]['start_sec'] == pytest.approx(1013 / 60, abs=1e-3)
+
+
+def test_a_chapter_only_partly_covered_by_the_timeline_gets_its_true_share(tmp_path):
+    video = write_scenes(tmp_path / 'v.mp4', [30, 30, 30])
+    run = write_timeline_run(tmp_path / 'tl', video, [[0.0, 1.5, 'cook', 0.9], [3.0, 6.0, 'wash', 0.8]])
+    record = ch.find_chapters(video, tmp_path / 'out', timeline=run, log=lambda m: None)
+    labels = [(c['label'], c['label_share']) for c in record['chapters']]
+    assert labels == [('cook', pytest.approx(0.5, abs=0.01)), ('wash', 1.0), ('', None)]
+    assert record['timeline_match'] == 'path'
+
+
+def test_a_timeline_that_recorded_another_path_matches_by_file_name_with_a_warning(tmp_path):
+    video = write_scenes(tmp_path / 'v.mp4', [30, 30])
+    run = write_timeline_run(tmp_path / 'tl', tmp_path / 'somewhere-else' / 'v.mp4', [[0.0, 6.0, 'cook', 0.9]])
+    said = []
+    record = ch.find_chapters(video, tmp_path / 'out', timeline=run, log=said.append)
+    assert record['timeline_match'] == 'file name' and record['chapters'][0]['label'] == 'cook'
+    assert any('matched by file name' in m for m in said)
+
+
+def test_changes_just_under_the_threshold_are_reported_as_near_misses(tmp_path):
+    video = write_scenes(tmp_path / 'v.mp4', [30, 30, 30])
+    record = ch.find_chapters(video, tmp_path / 'out', threshold=1.0, log=lambda m: None)
+    assert record['cuts_found'] == 0 and record['near_misses'] == 2

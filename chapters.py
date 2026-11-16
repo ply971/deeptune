@@ -2,18 +2,20 @@
 
 Examples::
 
-    python chapters.py --video talk.mp4 --out runs/chapters
+    python chapters.py --video holiday.mp4 --out runs/chapters
     # label each chapter with what a trained model saw (a timeline run of the same video)
-    python infer.py --modality video --checkpoint runs/model/model_weights.pth --data talk.mp4 --timeline --out runs/tl
-    python chapters.py --video talk.mp4 --out runs/chapters --timeline runs/tl
+    python infer.py --modality video --checkpoint runs/model/model_weights.pth --data holiday.mp4 --timeline --out runs/tl
+    python chapters.py --video holiday.mp4 --out runs/chapters --timeline runs/tl
 
 Writes ``chapters.csv`` (chapter, start/end, length, first frame, cut strength, thumbnail, label), ``chapters.json``,
-``thumbnails/`` and ``summary_sheet.png``. The cuts are measured (colour change between frames), not a model's
-output; labels from a timeline run are model output. See analysis/chapters.py for how cuts are found.
+``thumbnails/``, ``summary_sheet.png`` and ``distances.csv`` (every sampled change, to choose a threshold). The cuts
+are measured (colour change between frames), not a model's output; labels from a timeline run are model output. Cuts
+between shots of similar colours (slide changes, black-and-white footage) can be missed. See analysis/chapters.py.
 """
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -42,12 +44,12 @@ def get_parser() -> argparse.ArgumentParser:
 def check_args(p: argparse.ArgumentParser, args) -> None:
     if not Path(args.video).is_file():
         p.error(f'--video: {args.video} not found')
-    if not 0 < args.sample_fps <= 30:
+    if not 0 < args.sample_fps <= 30:  # also refuses nan
         p.error('--sample_fps must be above 0 and at most 30')
     if args.threshold is not None and not 0 < args.threshold <= 1:
         p.error('--threshold must be above 0 and at most 1')
-    if args.min_chapter_sec < 0:
-        p.error('--min_chapter_sec must be >= 0')
+    if not math.isfinite(args.min_chapter_sec) or args.min_chapter_sec < 0:
+        p.error('--min_chapter_sec must be a number >= 0')
     if args.timeline:
         from analysis.event_export import detect_source
         try:

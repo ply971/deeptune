@@ -2201,3 +2201,29 @@ def test_read_explanation_words_no_standout_inconclusive_and_disagreement_honest
     assert 'No single frame of the 16 stands out' in text and 'frame None' not in text
     assert 'top class is run' in warnings and 'explains the prediction' in warnings
     assert 'inconclusive' in warnings and 'passed' not in text
+
+
+
+def test_chapter_results_say_when_the_timeline_gave_no_labels_or_matched_by_name_and_name_near_misses(tmp_path):
+    import json as _json
+    base = {'chapters': [{'chapter': 1, 'start_sec': 0.0, 'end_sec': 5.0, 'duration_sec': 5.0}], 'duration_sec': 5.0,
+            'cuts_kept': 0, 'cuts_found': 0, 'threshold': 0.3, 'threshold_auto': True}
+    (tmp_path / 'chapters.json').write_text(_json.dumps({**base, 'timeline': 'runs/tl', 'labels_kind': None,
+                                                         'near_misses': 3}), encoding='utf-8')
+    text = ' '.join(analyse.read_chapter_results(tmp_path).lines)
+    assert 'no segments of this video' in text and '3 change(s) came close' in text
+    (tmp_path / 'chapters.json').write_text(_json.dumps({**base, 'timeline': 'runs/tl', 'labels_kind': 'model_output',
+                                                         'timeline_match': 'file name'}), encoding='utf-8')
+    assert 'matched by file name' in ' '.join(analyse.read_chapter_results(tmp_path).lines)
+
+
+@pytest.mark.parametrize('values, message', [({'min_chapter_sec': float('nan')}, 'Shortest chapter'),
+                                             ({'sample_fps': float('nan')}, 'per second')])
+def test_chapter_settings_refuse_nan(tmp_path, clip, values, message):
+    issues = analyse.validate_chapter_config(analyse.ChapterConfig(clip, tmp_path / 'o', values))
+    assert any(message in i for i in issues), issues
+
+
+def test_chapter_settings_left_blank_use_the_defaults(tmp_path, clip):
+    cfg = analyse.ChapterConfig(clip, tmp_path / 'o', {'sample_fps': None, 'min_chapter_sec': None})
+    assert analyse.validate_chapter_config(cfg) == []

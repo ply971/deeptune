@@ -1222,14 +1222,16 @@ def validate_chapter_config(cfg: ChapterConfig) -> list[str]:
     if issues:
         return issues
     by = co.by_key(co.CHAPTER_OPTIONS)
-    values = {key: values.get(key, opt.default) for key, opt in by.items()}  # unset controls keep their defaults
-    if not 0 < float(values.get('sample_fps') or 0) <= 30:
+    values = {key: opt.default if values.get(key) is None else values[key]
+              for key, opt in by.items()}  # unset controls keep their defaults
+    if not 0 < float(values['sample_fps']) <= 30:  # also refuses nan
         issues.append('Frames compared per second: above 0 and at most 30.')
     threshold = values.get('threshold')
     if threshold is not None and not 0 < float(threshold) <= 1:
         issues.append('Change that counts as a cut: above 0 and at most 1 (or blank for automatic).')
-    if float(values.get('min_chapter_sec') or 0) < 0:
-        issues.append('Shortest chapter cannot be negative.')
+    shortest = float(values['min_chapter_sec'])
+    if not math.isfinite(shortest) or shortest < 0:
+        issues.append('Shortest chapter: a number of seconds, 0 or more.')
     timeline = values.get('timeline')
     if timeline:
         from analysis.event_export import detect_source
@@ -1283,9 +1285,19 @@ def read_chapter_results(out: Path) -> ChapterResults:
         results.error = f'Chapters finished but chapters.json could not be read: {exc}'
         results.chapters = []
         return results
-    results.lines.append('Cuts are measured from colour changes between frames (no model); slow fades can be missed.')
+    results.lines.append('Cuts are measured from colour changes between frames (no model). Cuts between shots of '
+                         'similar colours (slide changes, black-and-white footage) and slow fades can be missed.')
+    near = record.get('near_misses') or 0
+    if near and record.get('threshold_auto'):
+        results.lines.append(f'{near} change(s) came close to the automatic threshold but were not counted: set a lower '
+                             'threshold to include them (distances.csv lists every change).')
     if record.get('labels_kind') == 'model_output':
         results.lines.append('Labels are your model\'s timeline predictions (model output), not checked results.')
+        if record.get('timeline_match') == 'file name':
+            results.lines.append('The timeline run recorded this video under another path; it was matched by file '
+                                 'name. Check it is the same video.')
+    elif record.get('timeline'):
+        results.lines.append('The timeline run has no segments of this video, so the chapters are not labelled.')
     sheet = Path(out) / 'summary_sheet.png'
     results.sheet = sheet if sheet.is_file() and sheet.stat().st_size > 0 else None
     return results

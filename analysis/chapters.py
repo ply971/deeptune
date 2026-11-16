@@ -3,12 +3,16 @@
 Measured, not a model: frames are sampled by presentation time (``sample_fps``), each is reduced to a colour
 histogram (HSV, 16 x 4 x 4 bins) and consecutive samples are compared (Bhattacharyya distance, 0 = same colours,
 1 = no colour in common). A change bigger than the threshold is a cut; it is then placed on the exact frame by
-comparing every frame between the two samples. The automatic threshold is robust to the video's own level of change:
-``max(THRESHOLD_FLOOR, median + 6 x 1.4826 x MAD)`` of the distances. Cuts closer than ``min_chapter_sec`` to a
-stronger cut (or to the start or end) are dropped.
+comparing every frame between the two samples (samples more than ``REFINE_MAX_FRAMES`` apart are halved first, keeping
+the half with the bigger change). The automatic threshold is fitted to the video's own change *within* scenes: the
+quieter half of the distances (so a video with many cuts does not raise it above its own cuts),
+``max(THRESHOLD_FLOOR, median + 6 x 1.4826 x MAD)`` of that half. Changes between the floor and the threshold are
+recorded as near misses and reported. Cuts closer than ``min_chapter_sec`` to a stronger cut (or to the start or end)
+are dropped.
 
-Hard cuts are found well; slow fades and dissolves spread their change over many samples and can be missed, and a
-big change inside one scene (a light switched on, a flash) can count as a cut.
+Colour histograms find cuts between shots whose colours differ. Tested on synthetic videos only. Likely misses: shots
+with similar colours (slide changes on the same background, black-and-white footage, another angle of the same set),
+and slow fades. A big change inside one scene (a light switched on, a flash) can count as a cut.
 
 With a timeline run (``infer.py --timeline``) of the same video, each chapter also gets the class the model
 predicted for most of its time (model output). Torch-free.
@@ -23,10 +27,11 @@ from typing import Callable, Optional
 import numpy as np
 
 THRESHOLD_FLOOR = 0.3
+THRESHOLD_CAP = 0.95
 MAD_FACTOR = 6.0
 ANALYSIS_WIDTH = 160  # frames are compared at this width: colour histograms do not need more
 REFINE_MAX_FRAMES = 240  # a cut is placed on the exact frame when the samples around it are at most this far apart
-_CHUNK = 64
+_CHUNK = 16  # frames decoded at a time (full size before shrinking: keep it small for 4K)
 
 
 @dataclass
@@ -63,12 +68,14 @@ def histogram_distance(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def auto_threshold(distances: np.ndarray) -> float:
+    """From the quieter half of the sampled changes (change within scenes, even when many samples straddle a cut)."""
     d = np.asarray(distances, dtype=np.float64)
     if len(d) < 3:
         return THRESHOLD_FLOOR
-    median = float(np.median(d))
-    mad = float(np.median(np.abs(d - median))) * 1.4826
-    return float(min(0.95, max(THRESHOLD_FLOOR, median + MAD_FACTOR * mad)))
+    low = np.sort(d)[:max(2, (len(d) + 1) // 2)]
+    centre = float(np.median(low))
+    mad = float(np.median(np.abs(low - centre))) * 1.4826
+    return float(min(THRESHOLD_CAP, max(THRESHOLD_FLOOR, centre + MAD_FACTOR * mad)))
 
 
 def _histograms(reader, indices) -> list:
@@ -78,9 +85,29 @@ def _histograms(reader, indices) -> list:
     return out
 
 
+def _place(reader, a: int, b: int, ha, hb) -> tuple:
+    """(exact frame of the biggest change between frames a < b, its strength, halvings needed)."""
+    halvings = 0
+    while b - a > REFINE_MAX_FRAMES:
+        m = (a + b) // 2
+        hm = _histograms(reader, [m])[0]
+        if histogram_distance(ha, hm) >= histogram_distance(hm, hb):
+            b, hb = m, hm
+        else:
+            a, ha = m, hm
+        halvings += 1
+    if b - a == 1:
+        return b, histogram_distance(ha, hb), halvings
+    span = _histograms(reader, list(range(a, b + 1)))
+    steps = [histogram_distance(x, y) for x, y in zip(span, span[1:])]
+    j = int(np.argmax(steps))
+    return a + j + 1, float(steps[j]), halvings
+
+
 def find_cuts(reader, sample_fps: float = 2.0, threshold: Optional[float] = None,
-              log: Callable[[str], None] = print) -> tuple:
-    """(cuts [(frame index, strength)], threshold used, sampled distances). ``reader`` is a VideoReader."""
+              log: Callable[[str], None] = print, info: Optional[dict] = None) -> tuple:
+    """(cuts [(frame index, strength)], threshold used, sampled distances). ``reader`` is a VideoReader. ``info``
+    (optional dict) gets the sampled frame indices and how many cuts needed halving."""
     meta = reader.metadata()
     times = reader.frame_times()
     count = len(times) if times is not None and len(times) else int(meta.frame_count or 0)
@@ -93,16 +120,13 @@ def find_cuts(reader, sample_fps: float = 2.0, threshold: Optional[float] = None
     hists = _histograms(reader, samples)
     distances = np.array([histogram_distance(a, b) for a, b in zip(hists, hists[1:])])
     used = auto_threshold(distances) if threshold is None else float(threshold)
-    cuts = []
-    for k in np.flatnonzero(distances > used):
-        a, b = samples[k], samples[k + 1]
-        cut, strength = b, float(distances[k])
-        if 1 < b - a <= REFINE_MAX_FRAMES:  # the exact frame: the biggest change between consecutive frames
-            span = _histograms(reader, list(range(a, b + 1)))
-            steps = [histogram_distance(x, y) for x, y in zip(span, span[1:])]
-            j = int(np.argmax(steps))
-            cut, strength = a + j + 1, max(strength, float(steps[j]))
-        cuts.append((int(cut), round(strength, 4)))
+    cuts, halved = [], 0
+    for k in np.flatnonzero(distances > used):  # the exact frame: the biggest change between consecutive frames
+        cut, step, halvings = _place(reader, samples[k], samples[k + 1], hists[k], hists[k + 1])
+        halved += halvings > 0
+        cuts.append((int(cut), round(max(float(distances[k]), step), 4)))
+    if info is not None:
+        info.update(samples=samples, cuts_halved=halved)
     return cuts, used, distances
 
 
@@ -118,15 +142,27 @@ def keep_apart(cuts, time_of: Callable[[int], float], duration: float, min_chapt
     return sorted(kept)
 
 
-def timeline_labels(run, video) -> list:
-    """[(start, end, label)] of ``video`` in a timeline run, or [] when the run does not cover it."""
+def match_timeline(run, video) -> tuple:
+    """([(start, end, label)] of ``video`` in a timeline run, how it matched: 'path', 'file name' or 'none'). A run
+    that recorded a relative path (read from another folder) still matches by file name when only one of its videos
+    has that name."""
     from analysis.event_export import load_events
     events = load_events(run)
     if events.kind != 'timeline':
         raise ValueError(f'{run} is not a timeline run')
-    target = Path(video).resolve()
-    rows = events.table[[Path(v).resolve() == target if v else False for v in events.table['video']]]
-    return [(float(r.start_sec), float(r.end_sec), str(r.label)) for r in rows.itertuples()]
+    table, target = events.table, Path(video).resolve()
+    rows = table[[Path(v).resolve() == target if v else False for v in table['video']]]
+    how = 'path'
+    if rows.empty:
+        named = table[[bool(v) and Path(v).name.lower() == target.name.lower() for v in table['video']]]
+        rows, how = (named, 'file name') if named['video'].nunique() == 1 else (named.iloc[0:0], 'none')
+    segments = [(float(r.start_sec), float(r.end_sec), str(r.label)) for r in rows.itertuples()]
+    return segments, how if segments else 'none'
+
+
+def timeline_labels(run, video) -> list:
+    """[(start, end, label)] of ``video`` in a timeline run, or [] when the run does not cover it."""
+    return match_timeline(run, video)[0]
 
 
 def label_chapters(chapters, segments) -> None:
@@ -181,9 +217,12 @@ def find_chapters(video, out_dir, sample_fps: float = 2.0, threshold: Optional[f
     from datasets.video_io import VideoReader
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    segments = timeline_labels(timeline, video) if timeline else []
+    segments, matched = match_timeline(timeline, video) if timeline else ([], None)
     if timeline and not segments:
         log(f'WARNING: the timeline run {timeline} has no segments of this video; chapters are not labelled.')
+    elif matched == 'file name':
+        log(f'WARNING: the timeline run recorded this video under another path; matched by file name '
+            f'({Path(video).name}). Check it is the same video.')
     with VideoReader(str(video), backend='pyav') as reader:
         meta = reader.metadata()
         times = reader.frame_times()
@@ -196,7 +235,18 @@ def find_chapters(video, out_dir, sample_fps: float = 2.0, threshold: Optional[f
             if times is not None and i < len(times):
                 return float(times[i])
             return duration if i >= count else i / meta.fps
-        cuts, used, distances = find_cuts(reader, sample_fps, threshold, log)
+        info = {}
+        cuts, used, distances = find_cuts(reader, sample_fps, threshold, log, info)
+        near = int(np.sum((distances > min(THRESHOLD_FLOOR, used)) & (distances <= used)))
+        if near and threshold is None:
+            log(f'WARNING: {near} change(s) between {min(THRESHOLD_FLOOR, used):.2f} and the automatic threshold '
+                f'{used:.2f} were not counted as cuts; set a lower threshold to include them.')
+        samples = info.get('samples', [])
+        if len(distances):
+            pd.DataFrame({'from_frame': samples[:-1], 'to_frame': samples[1:],
+                          'from_sec': [round(time_of(i), 3) for i in samples[:-1]],
+                          'to_sec': [round(time_of(i), 3) for i in samples[1:]],
+                          'change': np.round(distances, 4)}).to_csv(out_dir / 'distances.csv', index=False)
         kept = keep_apart(cuts, time_of, duration, min_chapter_sec)
         starts = [(0, None)] + kept
         chapters = []
@@ -226,10 +276,12 @@ def find_chapters(video, out_dir, sample_fps: float = 2.0, threshold: Optional[f
         'sample_fps': sample_fps, 'threshold': round(used, 4), 'threshold_auto': threshold is None,
         'min_chapter_sec': min_chapter_sec, 'cuts_found': len(cuts), 'cuts_kept': len(kept),
         'largest_change': round(float(distances.max()), 4) if len(distances) else None,
-        'timeline': str(timeline) if timeline else None,
+        'near_misses': near, 'cuts_placed_after_halving': info.get('cuts_halved', 0),
+        'timeline': str(timeline) if timeline else None, 'timeline_match': matched,
         'labels_kind': 'model_output' if segments else None,
         'chapters': [asdict(c) for c in chapters],
-        'files': {'chapters': 'chapters.csv', 'summary_sheet': 'summary_sheet.png', 'thumbnails': 'thumbnails/'},
+        'files': {'chapters': 'chapters.csv', 'summary_sheet': 'summary_sheet.png', 'thumbnails': 'thumbnails/',
+                  'distances': 'distances.csv' if len(distances) else None},
     }
     (out_dir / 'chapters.json').write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding='utf-8')
     log(f'{len(chapters)} chapter(s) ({len(kept)} cut(s) kept of {len(cuts)} found, threshold {used:.2f}).')

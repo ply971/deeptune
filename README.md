@@ -1128,16 +1128,19 @@ events. A search keeps only its top moments, so its totals are not how much of t
 ## Chapters: where a video's scene changes
 
 ```bash
-python chapters.py --video talk.mp4 --out runs/chapters
-python chapters.py --video talk.mp4 --out runs/chapters --timeline runs/tl   # name chapters by a timeline run
+python chapters.py --video holiday.mp4 --out runs/chapters
+python chapters.py --video holiday.mp4 --out runs/chapters --timeline runs/tl   # name chapters by a timeline run
 ```
 
 Frames are compared at `--sample_fps` (default 2) by colour histogram (HSV, Bhattacharyya distance). A change above
-the threshold is a cut, placed on the exact frame. The automatic threshold is the median plus 6 x the robust
-spread of the video's own changes, and never below 0.3; `--threshold` sets it. Cuts closer than `--min_chapter_sec`
-(default 2) to a stronger one are dropped. Writes `chapters.csv`, `chapters.json`, a thumbnail per chapter and
-`summary_sheet.png`. The cuts are measured, not a model's output. Hard cuts are found well, slow fades can be
-missed, and a big change inside one scene (a flash) can count as a cut. With `--timeline`, each chapter gets the
+the threshold is a cut, placed on the exact frame. The automatic threshold is fitted to the change within scenes
+(the median plus 6 x the robust spread of the quieter half of the changes, so many cuts do not raise it), and never
+below 0.3; `--threshold` sets it. Changes just under it are reported as near misses. Cuts closer than
+`--min_chapter_sec` (default 2) to a stronger one are dropped. Writes `chapters.csv`, `chapters.json`, a thumbnail per
+chapter, `summary_sheet.png` and `distances.csv` (every sampled change, to choose a threshold). The cuts are measured,
+not a model's output, and tested on synthetic videos only. They find cuts between shots whose colours differ. Likely
+misses: shots of similar colours (slide changes on one background, black-and-white footage, another angle of the
+same set) and slow fades. A big change inside one scene (a flash) can count as a cut. With `--timeline`, each chapter gets the
 class the model predicted for most of it (model output). In the app: the **Chapters** card on Analyse Video, whose
 **Go** buttons play the video from each chapter.
 
