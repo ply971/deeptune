@@ -288,13 +288,17 @@ def video_motion(source, method: str = 'auto', backend: str = 'auto') -> np.ndar
 
 
 def _unique_ids(videos: Sequence[str]) -> list[str]:
-    seen: dict[str, int] = {}
+    """File stems, numbered when a stem is already taken (also by another video's numbered id)."""
+    taken: set[str] = set()
     ids = []
     for v in videos:
         stem = Path(str(v)).stem or 'video'
-        n = seen.get(stem, 0)
-        seen[stem] = n + 1
-        ids.append(stem if n == 0 else f'{stem}_{n}')
+        candidate, n = stem, 0
+        while candidate in taken:
+            n += 1
+            candidate = f'{stem}_{n}'
+        taken.add(candidate)
+        ids.append(candidate)
     return ids
 
 
@@ -359,20 +363,33 @@ def run_video_timelines(videos: Sequence[str], out_dir, class_names: Sequence[st
     record['scored_windows'] = sum(v['scored_windows'] for v in record['videos'])
     record['seconds'] = round(sum(v['seconds'] for v in record['videos']), 3)
     if ground_truth is not None:
-        record['metrics'] = score_segments(ground_truth, table, ids)
+        record['metrics'] = score_segments(ground_truth, table, ids, dict(zip(ids, map(str, videos))))
         (out_dir / 'timeline_metrics.json').write_text(json.dumps(record['metrics'], indent=2), encoding='utf-8')
     (out_dir / 'timeline_run.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
     return record
 
 
-def score_segments(ground_truth, prediction, video_ids: Optional[Sequence[str]] = None) -> dict:
+def _path_key(path) -> str:
+    import os
+    return os.path.normcase(str(Path(str(path)).expanduser().resolve()))
+
+
+def score_segments(ground_truth, prediction, video_ids: Optional[Sequence[str]] = None,
+                   video_paths: Optional[dict] = None) -> dict:
     """Detection mAP (tIoU 0.1-0.9) and boundary error (tIoU 0.5) of a segment table.
 
-    Ground truth is restricted to ``video_ids`` (the videos actually analysed)."""
+    Ground truth is restricted to ``video_ids`` (the videos actually analysed). Ids are read as text (a video
+    called 0001 keeps its id). When the ground truth has a ``video`` column of paths (the Label Videos export) and
+    ``video_paths`` maps this run's ids to its files, rows are matched by path, so the order and names of the
+    analysed videos do not matter."""
     import pandas as pd
 
     from evaluators.video.localization_report import boundary_error, detection_map
-    gt = ground_truth if isinstance(ground_truth, pd.DataFrame) else pd.read_csv(ground_truth)
+    gt = ground_truth if isinstance(ground_truth, pd.DataFrame) else pd.read_csv(ground_truth, dtype={'video-id': str})
+    gt = gt.assign(**{'video-id': gt['video-id'].astype(str)})
+    if video_paths and 'video' in gt.columns:
+        by_path = {_path_key(p): vid for vid, p in video_paths.items()}
+        gt = gt.assign(**{'video-id': [by_path.get(_path_key(p), f'(not analysed) {p}') for p in gt['video']]})
     if video_ids is not None:
         gt = gt[gt['video-id'].astype(str).isin(set(map(str, video_ids)))]
     return {'detection_map': detection_map(gt, prediction), 'boundary_error': boundary_error(gt, prediction, 0.5),

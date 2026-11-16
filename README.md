@@ -1103,10 +1103,14 @@ The app's **Search Videos** page drives all of it.
 The app's **Label Videos** page turns your videos into training data: mark time ranges with labels while
 watching, or import a model's timeline segments or a search's moments as proposals and accept, correct or
 delete each one. The project is a JSON file (`analysis/labelling.py`, usable from Python too). Export writes a
-training list with segment-level labels and one group per video (`deeptune.py --modality video --df
-training_list.csv`; clips cut from one video never land in two splits) and ground truth for
-`evaluators/video/localization_report.py` and `infer.py --timeline --ground_truth`. Only segments you confirmed
-are exported.
+training list with segment-level labels (`python deeptune.py --modality video --df training_list.csv --raw-data
+--model_version ...`) and ground truth for `evaluators/video/localization_report.py` and `infer.py --timeline
+--ground_truth`. Only segments you confirmed are exported. Each video is its own split group unless you give
+videos of one recording session the same group, so clips of one video or session never land in two splits.
+Mark some videos **held out**: they go to the ground truth only, never to the training list, so a timeline is
+scored on videos the model never saw (without held-out videos the export warns that the score would be
+inflated). The ground truth also lists each video's path, so `infer.py --timeline --ground_truth` matches the
+videos by path whatever their order or names.
 
 ## Documentation
 

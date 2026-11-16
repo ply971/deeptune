@@ -170,10 +170,13 @@ and screen-reader support remain limited by Dear PyGui.
   before 0 or end after the video; a refusal says why. *3. Let a model propose*: import a timeline run (Test page,
   `--timeline`; minimum score, labels to skip such as Background) or a search's moments (Search Videos, with the
   label they should get). Proposals are model output: each waits for **Accept**, a change or **Delete**, and only
-  accepted segments are exported. *4. Export*: `training_list.csv` (`videos, labels, start_sec, end_sec, group`,
-  one group per video so a video never lands in two splits; `deeptune.py --modality video --df` reads it) and
-  `ground_truth.csv` (`video-id, t-start, t-end, label`, the video ids the timeline uses, for the localisation
-  report and `infer.py --timeline --ground_truth`), with warnings when a label is in fewer than three videos.
+  accepted segments are exported. Per video: **Hold out for evaluation** (ground truth only, never trained on)
+  and a **group** (videos of one recording session together; blank: the video alone). *4. Export*:
+  `training_list.csv` (`videos, labels, start_sec, end_sec, group`, held-out videos left out; the message shows
+  the `deeptune.py ... --raw-data` command) and `ground_truth.csv` (`video-id, t-start, t-end, label, video`: the
+  held-out videos when there are any, matched by path in `infer.py --timeline --ground_truth`), with warnings when
+  a label is in fewer than three videos, when nothing is held out, or when two videos share a name. A failed save
+  is shown on every message until a save works.
 
 The sidebar's **Device** applies to every run started from the app: `auto` (the GPU when there is one),
 `cpu` (hides the GPU from the run with `CUDA_VISIBLE_DEVICES=-1`), or `cuda:N`. Every log starts with the device

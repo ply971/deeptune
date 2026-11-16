@@ -4,11 +4,14 @@ A label project is one JSON file: the videos, the class names, and segments (vid
 is *confirmed* (you marked or accepted it) or *proposed* (a model suggested it: a timeline run's segments or a
 search's moments). Only confirmed segments are exported:
 
-- a training manifest (``videos, labels, start_sec, end_sec, group``) that ``deeptune.py --df`` reads with
-  segment-level labels: every clip cut from one video shares that video's group, so a video never lands in two
-  splits (handlers/video_manifest.py checks this);
-- ground truth (``video-id, t-start, t-end, label``) for the localisation report and ``infer.py --timeline
-  --ground_truth``; video ids are file stems, as the timeline names them.
+- a training manifest (``videos, labels, start_sec, end_sec, group``) that ``deeptune.py --df ... --raw-data``
+  reads with segment-level labels: every clip cut from one video shares that video's group (by default its name;
+  give videos of one recording session the same group), so a video never lands in two splits
+  (handlers/video_manifest.py checks this);
+- ground truth (``video-id, t-start, t-end, label, video``) for the localisation report and ``infer.py --timeline
+  --ground_truth``. Video ids are file stems, as the timeline names them; the ``video`` column holds the path, so
+  the timeline matches its videos by path whatever their order. Videos marked *held out* go only to the ground
+  truth, never to the training list, so a timeline scored on them is scored on videos the model never saw.
 
 Confirmed segments of one video may not overlap (a moment with two labels cannot be one training clip); proposals
 may, until you accept one. Torch-free, so the GUI uses it directly.
@@ -25,7 +28,7 @@ from typing import Iterable, Optional, Sequence
 PROJECT_VERSION = 1
 CONFIRMED, PROPOSED = 'confirmed', 'proposed'
 MANIFEST_COLUMNS = ('videos', 'labels', 'start_sec', 'end_sec', 'group')
-GROUND_TRUTH_COLUMNS = ('video-id', 't-start', 't-end', 'label')
+GROUND_TRUTH_COLUMNS = ('video-id', 't-start', 't-end', 'label', 'video')
 SEGMENT_TABLE_COLUMNS = ('video-id', 't-start', 't-end', 'label', 'score')  # analysis.timeline's (torch-free copy)
 EPS = 1e-6
 
@@ -60,6 +63,8 @@ class LabelProject:
     labels: list = field(default_factory=list)
     segments: list = field(default_factory=list)
     durations: dict = field(default_factory=dict)  # video key -> seconds, when known (checks segment ends)
+    groups: dict = field(default_factory=dict)  # video key -> group set by the user (default: the video's id)
+    held_out: list = field(default_factory=list)  # video keys kept for evaluation: ground truth only
 
     # --- files
     @classmethod
@@ -69,7 +74,8 @@ class LabelProject:
         if data.get('format_version') != PROJECT_VERSION:
             raise ValueError(f'{path}: label project format {data.get("format_version")} is not supported')
         project = cls(path=path, videos=list(data.get('videos', [])), labels=list(data.get('labels', [])),
-                      durations=dict(data.get('durations', {})))
+                      durations=dict(data.get('durations', {})), groups=dict(data.get('groups', {})),
+                      held_out=list(data.get('held_out', [])))
         project.segments = [Segment(**s) for s in data.get('segments', [])]
         return project
 
@@ -85,7 +91,8 @@ class LabelProject:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {'format_version': PROJECT_VERSION, 'videos': self.videos, 'labels': self.labels,
-                'durations': self.durations, 'segments': [asdict(s) for s in self.sorted_segments()]}
+                'durations': self.durations, 'groups': self.groups, 'held_out': self.held_out,
+                'segments': [asdict(s) for s in self.sorted_segments()]}
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(data, indent=2), encoding='utf-8')
         tmp.replace(path)
@@ -121,7 +128,26 @@ class LabelProject:
         self.segments = [s for s in self.segments if _key(s.video) != k]
         self.videos = [v for v in self.videos if _key(v) != k]
         self.durations.pop(k, None)
+        self.groups.pop(k, None)
+        self.held_out = [h for h in self.held_out if h != k]
         return before - len(self.segments)
+
+    def set_group(self, video, group: Optional[str]) -> None:
+        """Videos with the same group always land in the same split (e.g. one recording session). Blank: own group."""
+        group = str(group or '').strip()
+        if ',' in group:
+            raise ValueError('a group cannot contain a comma')
+        if group:
+            self.groups[_key(video)] = group
+        else:
+            self.groups.pop(_key(video), None)
+
+    def set_held_out(self, video, held: bool) -> None:
+        k = _key(video)
+        self.held_out = [h for h in self.held_out if h != k] + ([k] if held else [])
+
+    def is_held_out(self, video) -> bool:
+        return _key(video) in self.held_out
 
     def add_label(self, name: str) -> str:
         name = str(name).strip()
@@ -174,7 +200,7 @@ class LabelProject:
         if status not in (CONFIRMED, PROPOSED):
             raise ValueError(f'unknown status {status!r}')
         if _key(video) not in {_key(v) for v in self.videos}:
-            self.add_videos([video])
+            self.add_videos([video], duration_of=video_duration)
         seg = Segment(str(Path(video).expanduser().resolve()), round(float(start_sec), 3), round(float(end_sec), 3),
                       self.add_label(label), status, source, None if score is None else float(score))
         self._check(seg)
@@ -205,41 +231,55 @@ class LabelProject:
         return before - len(self.segments)
 
     # --- model proposals
-    def import_timeline(self, run_dir, min_score: float = 0.0, skip_labels: Sequence[str] = ()) -> int:
-        """A timeline run's segments (``infer.py --timeline``: segments.csv + timeline_run.json) become proposals."""
+    def import_timeline(self, run_dir, min_score: float = 0.0, skip_labels: Sequence[str] = ()) -> tuple[int, int]:
+        """A timeline run's segments (``infer.py --timeline``: segments.csv + timeline_run.json) become proposals.
+        Returns (added, skipped): rows of missing videos or that fail the checks are skipped, not fatal."""
         import pandas as pd
         run_dir = Path(run_dir)
         record = json.loads((run_dir / 'timeline_run.json').read_text(encoding='utf-8'))
-        paths = {v['video_id']: v['video'] for v in record.get('videos', [])}
-        table = pd.read_csv(run_dir / 'segments.csv')
-        added = 0
-        skip = set(skip_labels)
+        paths = {str(v['video_id']): v['video'] for v in record.get('videos', [])}
+        table = pd.read_csv(run_dir / 'segments.csv', dtype={'video-id': str})
+        skip, rows = set(skip_labels), []
         for vid, start, end, label, score in table[list(SEGMENT_TABLE_COLUMNS)].itertuples(index=False, name=None):
-            vid, label, score = str(vid), str(label), float(score)
-            if score < min_score or label in skip or vid not in paths or not Path(paths[vid]).is_file():
+            score = float(score)
+            if score < min_score or str(label) in skip:
                 continue
-            if self._has_same(paths[vid], float(start), float(end), label):
-                continue
-            self.add_segment(paths[vid], float(start), float(end), label, PROPOSED, f'timeline:{run_dir.name}', score)
-            added += 1
-        return added
+            rows.append((paths.get(str(vid)), float(start), float(end), str(label), score))
+        return self._import(rows, f'timeline:{run_dir.name}')
 
-    def import_search(self, results_dir, label: str, top_k: Optional[int] = None) -> int:
-        """A search's moments (search_videos.py: search_results.json) become proposals with ``label``."""
+    def import_search(self, results_dir, label: str, top_k: Optional[int] = None) -> tuple[int, int]:
+        """A search's moments (search_videos.py: search_results.json) become proposals with ``label``.
+        Returns (added, skipped)."""
         data = json.loads((Path(results_dir) / 'search_results.json').read_text(encoding='utf-8'))
-        added = 0
-        for m in data.get('moments', [])[:top_k]:
-            if not Path(m['path']).is_file() or self._has_same(m['path'], m['start_sec'], m['end_sec'], label):
+        rows = [(m['path'], float(m['start_sec']), float(m['end_sec']), label, m.get('score'))
+                for m in data.get('moments', [])[:top_k]]
+        return self._import(rows, 'search')
+
+    def _import(self, rows, source: str) -> tuple[int, int]:
+        """All or nothing: the proposals are made and checked on a copy first, so a bad row never leaves half an
+        import. Ends past a video's known length are cut to it (the timeline reads lengths another way)."""
+        import copy
+        trial = copy.deepcopy(self)
+        added = skipped = 0
+        for video, start, end, label, score in rows:
+            if not video or not Path(video).is_file():
+                skipped += 1
                 continue
-            end = m['end_sec']
-            d = self.durations.get(_key(m['path']))
+            if _key(video) not in {_key(v) for v in trial.videos}:
+                trial.add_videos([video], duration_of=video_duration)
+            d = trial.durations.get(_key(video))
             if d is not None:
                 end = min(end, d)
-            if end <= m['start_sec'] + EPS:
+            if trial._has_same(video, start, end, label):
                 continue
-            self.add_segment(m['path'], m['start_sec'], end, label, PROPOSED, 'search', m.get('score'))
-            added += 1
-        return added
+            try:
+                trial.add_segment(video, start, end, label, PROPOSED, source, score)
+                added += 1
+            except ValueError:
+                skipped += 1
+        self.videos, self.labels, self.segments = trial.videos, trial.labels, trial.segments
+        self.durations = trial.durations
+        return added, skipped
 
     def _has_same(self, video, start, end, label) -> bool:
         return any(_key(s.video) == _key(video) and abs(s.start_sec - float(start)) < 1e-3
@@ -271,20 +311,39 @@ class LabelProject:
                                 'from validation or test. Label it in more videos.')
         if s['proposed']:
             warnings.append(f'{s["proposed"]} proposed segment(s) are not exported until you accept them.')
+        labelled = {_key(x.video) for x in self.segments if x.status == CONFIRMED}
+        if not labelled & set(self.held_out):
+            warnings.append('No labelled video is held out for evaluation: a timeline scored against this ground '
+                            'truth is scored on the training videos, which overstates its mAP.')
+        stems = [Path(v).stem.lower() for v in self.videos]
+        repeated = sorted({Path(v).stem for v, s in zip(self.videos, stems) if stems.count(s) > 1})
+        if repeated:
+            warnings.append(f'Several videos are called {", ".join(repeated)}: their ids get a number '
+                            '(ground_truth.csv also lists each path, which the timeline matches).')
         return warnings
 
-    def video_groups(self) -> dict:
-        """Group of each video: its file stem plus a number when two videos share a stem."""
+    def video_ids(self) -> dict:
+        """Id of each video as the timeline names it: its file stem, plus a number when the stem is taken."""
         from analysis.timeline import _unique_ids
         return dict(zip((_key(v) for v in self.videos), _unique_ids(self.videos)))
+
+    def video_groups(self) -> dict:
+        """Split group of each video: the one the user set, else the video's id."""
+        ids = self.video_ids()
+        return {k: self.groups.get(k, vid) for k, vid in ids.items()}
+
+    def train_args(self, manifest) -> list:
+        """The deeptune.py flags that train on an exported list (model flags come on top)."""
+        return ['--modality', 'video', '--df', str(manifest), '--raw-data']
 
     def export_manifest(self, out_csv) -> Path:
         import pandas as pd
         groups = self.video_groups()
         rows = [{'videos': s.video, 'labels': s.label, 'start_sec': s.start_sec, 'end_sec': s.end_sec,
-                 'group': groups[_key(s.video)]} for s in self.sorted_segments() if s.status == CONFIRMED]
+                 'group': groups[_key(s.video)]} for s in self.sorted_segments()
+                if s.status == CONFIRMED and not self.is_held_out(s.video)]
         if not rows:
-            raise ValueError('nothing to export: confirm or mark at least one segment')
+            raise ValueError('nothing to export: confirm or mark at least one segment in a video that is not held out')
         out_csv = Path(out_csv)
         out_csv.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(rows, columns=list(MANIFEST_COLUMNS)).to_csv(out_csv, index=False)
@@ -292,9 +351,12 @@ class LabelProject:
 
     def export_ground_truth(self, out_csv) -> Path:
         import pandas as pd
-        ids = self.video_groups()
-        rows = [{'video-id': ids[_key(s.video)], 't-start': s.start_sec, 't-end': s.end_sec, 'label': s.label}
-                for s in self.sorted_segments() if s.status == CONFIRMED]
+        ids = self.video_ids()
+        evaluation = [s for s in self.sorted_segments() if s.status == CONFIRMED]
+        if any(self.is_held_out(s.video) for s in evaluation):  # held-out videos only, when there are any
+            evaluation = [s for s in evaluation if self.is_held_out(s.video)]
+        rows = [{'video-id': ids[_key(s.video)], 't-start': s.start_sec, 't-end': s.end_sec, 'label': s.label,
+                 'video': s.video} for s in evaluation]
         if not rows:
             raise ValueError('nothing to export: confirm or mark at least one segment')
         out_csv = Path(out_csv)

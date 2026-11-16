@@ -104,7 +104,7 @@ def test_proposals_from_a_timeline_are_accepted_edited_or_deleted(ui, clips, tmp
     dpg.set_value('label_timeline_min', 0.0)
     dpg.set_value('label_timeline_skip', 'Background')
     _press(dpg, 'label_import_timeline_button')
-    assert dpg.get_value('label_message').startswith('2 proposal(s) added')
+    assert dpg.get_value('label_message').startswith('2 proposal(s) added, 1 skipped')
     kitchen = next(v for v in page._project.videos if Path(v).stem == 'kitchen')
     dpg.set_value('label_video_list', page._video_names()[page._project.videos.index(kitchen)])
     page.on_video_chosen('label_video_list', dpg.get_value('label_video_list'))
@@ -144,7 +144,8 @@ def test_export_writes_both_files_and_warns_about_thin_labels(ui, clips, tmp_pat
     dpg.set_value('label_export_input', str(tmp_path / 'out'))
     _press(dpg, 'label_export_button')
     message = dpg.get_value('label_message')
-    assert 'training_list.csv' in message and 'two labels' in message
+    command = f'python deeptune.py --modality video --df {tmp_path / "out" / "training_list.csv"} --raw-data'
+    assert command in message and 'two labels' in message and 'No labelled video is held out' in message
     table = pd.read_csv(tmp_path / 'out' / 'training_list.csv')
     assert list(table.columns) == list(lb.MANIFEST_COLUMNS) and len(table) == 1
     assert (tmp_path / 'out' / 'ground_truth.csv').is_file()
@@ -161,6 +162,53 @@ def test_reopening_the_project_shows_the_same_videos_and_segments(ui, clips, tmp
     _open(dpg, page, tmp_path / 'p.json')
     assert len(page._project.videos) == 3 and len(_rows(dpg)) == 1
     assert page._project.labels == ['wash']
+
+
+def test_opening_another_project_does_not_keep_the_first_ones_export_folder_or_label(ui, clips, tmp_path,
+                                                                                      monkeypatch):
+    dpg, page = ui
+    _open(dpg, page, tmp_path / 'A' / 'a.json', clips[0].parent)
+    _mark(dpg, page, monkeypatch, 0.0, 1.0, 'cook')
+    _open(dpg, page, tmp_path / 'B' / 'b.json', clips[0].parent)
+    assert dpg.get_value('label_export_input') == str(tmp_path / 'B' / 'b_export')
+    assert dpg.get_value('label_name_input') == ''
+    _press(dpg, 'label_add_segment_button')
+    assert 'Not added' in dpg.get_value('label_message') and page._project.labels == []
+
+
+def test_a_failed_save_is_said_until_a_save_works(ui, clips, tmp_path, monkeypatch):
+    dpg, page = ui
+    _open(dpg, page, tmp_path / 'p.json', clips[0].parent)
+
+    def full_disk(self, path=None):
+        raise OSError(28, 'No space left on device')
+    real = lb.LabelProject.save
+    monkeypatch.setattr(lb.LabelProject, 'save', full_disk)
+    _mark(dpg, page, monkeypatch, 0.0, 1.0, 'cook')
+    assert dpg.get_value('label_message').startswith('NOT SAVED (OSError')
+    monkeypatch.setattr(lb.LabelProject, 'save', real)
+    _mark(dpg, page, monkeypatch, 1.0, 2.0, 'cook')
+    assert dpg.get_value('label_message') == "Added 'cook' 1.00-2.00 s."
+    assert len(json.loads((tmp_path / 'p.json').read_text(encoding='utf-8'))['segments']) == 2
+
+
+def test_hold_out_and_group_are_set_per_video(ui, clips, tmp_path, monkeypatch):
+    dpg, page = ui
+    _open(dpg, page, tmp_path / 'p.json', clips[0].parent)
+    first = page._video
+    dpg.set_value('label_held_out', True)
+    _press(dpg, 'label_held_out')
+    assert page._project.is_held_out(first) and dpg.get_value('label_video_list').endswith('(held out)')
+    dpg.set_value('label_group_input', 'session1')
+    _press(dpg, 'label_group_button')
+    assert 'Group of this video: session1' in dpg.get_value('label_message')
+    second = page._project.videos[1]
+    page.on_video_chosen('label_video_list', page._video_names()[1])
+    assert page._video == second and not dpg.get_value('label_held_out') and dpg.get_value('label_group_input') == ''
+    page.on_video_chosen('label_video_list', page._video_names()[0])
+    assert dpg.get_value('label_held_out') and dpg.get_value('label_group_input') == 'session1'
+    saved = json.loads((tmp_path / 'p.json').read_text(encoding='utf-8'))
+    assert saved['held_out'] == [lb._key(first)] and saved['groups'] == {lb._key(first): 'session1'}
 
 
 def test_removing_a_video_takes_its_segments_and_moves_on(ui, clips, tmp_path, monkeypatch):

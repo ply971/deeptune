@@ -29,11 +29,14 @@ _video: Optional[str] = None
 _selected: Optional[lb.Segment] = None
 _player: Optional[VideoPlayer] = None
 _texture_size: Optional[tuple[int, int]] = None
+_save_error: Optional[str] = None  # the last save failed: every message says so until a save works
 
 
 # --- messages ---------------------------------------------------------------------------------------------------------
 def _say(text: str, kind: str = 'info') -> None:
     colors = _shell.palette
+    if _save_error is not None:
+        text, kind = f'NOT SAVED ({_save_error}); the change is only in this window. {text}', 'error'
     color = {'info': colors.analysis, 'ok': colors.success, 'error': colors.error, 'warning': colors.warning}[kind]
     dpg.set_value('label_message', text)
     dpg.configure_item('label_message', color=color)
@@ -45,9 +48,17 @@ def _need_project() -> Optional[lb.LabelProject]:
     return _project
 
 
-def _save() -> None:
-    if _project is not None and _project.path is not None:
+def _save() -> bool:
+    global _save_error
+    if _project is None or _project.path is None:
+        return True
+    try:
         _project.save()
+    except OSError as exc:
+        _save_error = f'{type(exc).__name__}: {exc}'
+        return False
+    _save_error = None
+    return True
 
 
 # --- project ----------------------------------------------------------------------------------------------------------
@@ -67,10 +78,11 @@ def on_open_project(sender: Any = 0, app_data: Any = None, user_data: Any = None
     except (OSError, ValueError, TypeError, KeyError) as exc:
         _say(f'Could not open {path}: {exc}', 'error')
         return
-    _project, _video, _selected = project, None, None
+    global _save_error
+    _project, _video, _selected, _save_error = project, None, None, None
     dpg.set_value('label_project_input', str(path))
-    if not dpg.get_value('label_export_input'):
-        dpg.set_value('label_export_input', str(path.parent / f'{path.stem}_export'))
+    dpg.set_value('label_export_input', str(path.parent / f'{path.stem}_export'))  # never another project's folder
+    dpg.set_value('label_name_input', '')
     _refresh_all()
     _choose_video(project.videos[0] if project.videos else None)
     _say(f'Opened {path}' if project.videos else f'New project {path}: add videos to it.', 'ok')
@@ -123,7 +135,34 @@ def on_remove_video(sender: Any = 0, app_data: Any = None, user_data: Any = None
 def _video_names() -> list[str]:
     if _project is None:
         return []
-    return [f'{i + 1:>3}. {Path(v).name}' for i, v in enumerate(_project.videos)]
+    return [f'{i + 1:>3}. {Path(v).name}' + ('  (held out)' if _project.is_held_out(v) else '')
+            for i, v in enumerate(_project.videos)]
+
+
+def on_held_out(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    if _project is None or _video is None:
+        dpg.set_value('label_held_out', False)
+        return
+    _project.set_held_out(_video, bool(dpg.get_value('label_held_out')))
+    _save()
+    names = _video_names()
+    dpg.configure_item('label_video_list', items=names)
+    dpg.set_value('label_video_list', names[_project.videos.index(_video)])
+    _say('This video is held out: its segments go to the ground truth only, never to training.'
+         if _project.is_held_out(_video) else 'This video is used for training again.', 'ok')
+
+
+def on_set_group(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    if _project is None or _video is None:
+        return
+    try:
+        _project.set_group(_video, dpg.get_value('label_group_input'))
+    except ValueError as exc:
+        _say(str(exc).capitalize() + '.', 'error')
+        return
+    _save()
+    group = _project.video_groups()[lb._key(_video)]
+    _say(f'Group of this video: {group}. Videos with the same group always land in the same split.', 'ok')
 
 
 def _choose_video(video: Optional[str]) -> None:
@@ -135,9 +174,13 @@ def _choose_video(video: Optional[str]) -> None:
     if video is None:
         dpg.set_value('label_video_list', '')
         dpg.set_value('label_video_status', 'No video chosen.')
+        dpg.set_value('label_held_out', False)
+        dpg.set_value('label_group_input', '')
         _refresh_segments()
         return
     dpg.set_value('label_video_list', names[_project.videos.index(video)])
+    dpg.set_value('label_held_out', _project.is_held_out(video))
+    dpg.set_value('label_group_input', _project.groups.get(lb._key(video), ''))
     if not Path(video).is_file():
         dpg.set_value('label_video_status', f'Missing on disk: {video}')
     else:
@@ -321,11 +364,11 @@ def on_import_timeline(sender: Any = 0, app_data: Any = None, user_data: Any = N
         return
     skip = [s.strip() for s in str(dpg.get_value('label_timeline_skip') or '').split(',') if s.strip()]
     try:
-        added = project.import_timeline(folder, float(dpg.get_value('label_timeline_min')), skip)
+        added, skipped = project.import_timeline(folder, float(dpg.get_value('label_timeline_min')), skip)
     except (OSError, ValueError, KeyError) as exc:
         _say(f'Could not read the timeline: {exc}', 'error')
         return
-    _after_import(added)
+    _after_import(added, skipped)
 
 
 def on_import_search(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
@@ -341,21 +384,22 @@ def on_import_search(sender: Any = 0, app_data: Any = None, user_data: Any = Non
         _say('Give the label the found moments should get.', 'error')
         return
     try:
-        added = project.import_search(folder, name, int(dpg.get_value('label_search_top')) or None)
+        added, skipped = project.import_search(folder, name, int(dpg.get_value('label_search_top')) or None)
     except (OSError, ValueError, KeyError) as exc:
         _say(f'Could not read the search: {exc}', 'error')
         return
-    _after_import(added)
+    _after_import(added, skipped)
 
 
-def _after_import(added: int) -> None:
+def _after_import(added: int, skipped: int = 0) -> None:
     _save()
     _refresh_all()
     if _video is None and _project.videos:
         _choose_video(_project.videos[0])
     else:
         _refresh_segments()
-    _say(f'{added} proposal(s) added. Check each one: Accept, change it, or Delete.', 'ok')
+    _say(f'{added} proposal(s) added' + (f', {skipped} skipped (video missing, or the segment does not fit)'
+                                         if skipped else '') + '. Check each one: Accept, change it, or Delete.', 'ok')
 
 
 # --- export -----------------------------------------------------------------------------------------------------------
@@ -374,8 +418,15 @@ def on_export(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> N
         _say(f'Not exported: {exc}.', 'error')
         return
     warnings = project.training_warnings()
-    _say(f'Exported {manifest} (train with: deeptune.py --modality video --df {manifest}) and {truth} (for the '
-         'localisation report).' + ('  ' + ' '.join(warnings) if warnings else ''), 'warning' if warnings else 'ok')
+    _say(train_message(project, manifest, truth) + ('  ' + ' '.join(warnings) if warnings else ''),
+         'warning' if warnings else 'ok')
+
+
+def train_message(project: lb.LabelProject, manifest: Path, truth: Path) -> str:
+    """The export message: the deeptune.py command that trains on the list (the same flags the tests run)."""
+    args = ' '.join(f'"{a}"' if ' ' in a else a for a in project.train_args(manifest))
+    return (f'Exported. Train with: python deeptune.py {args} --model_version <model>. Ground truth for the '
+            f'localisation report and infer.py --timeline --ground_truth: {truth}.')
 
 
 # --- drawing ----------------------------------------------------------------------------------------------------------
@@ -453,6 +504,14 @@ def build(shell) -> None:
                 dpg.add_combo(tag='label_video_list', items=[], width=-180, callback=on_video_chosen)
                 dpg.add_button(label='Remove video', tag='label_remove_video_button', callback=on_remove_video)
             dpg.add_text('No video chosen.', tag='label_video_status', color=colors.muted, wrap=850)
+            with ui.group(horizontal=True):
+                dpg.add_checkbox(label='Hold out for evaluation (ground truth only, never trained on)',
+                                 tag='label_held_out', callback=on_held_out)
+            with ui.group(horizontal=True):
+                dpg.add_input_text(tag='label_group_input', width=220,
+                                   hint='Group (blank: this video alone)')
+                dpg.add_button(label='Set group', tag='label_group_button', callback=on_set_group)
+                dpg.add_text('Same group = same split, e.g. videos of one recording session.', color=colors.muted)
         dpg.add_spacer(height=8)
         with shell.card('2. WATCH AND MARK'):
             with ui.group(tag='label_player_controls', show=False):
@@ -514,9 +573,9 @@ def build(shell) -> None:
                 dpg.add_input_text(tag='label_export_input', hint='Export folder', width=-200)
                 button = dpg.add_button(label='Export', tag='label_export_button', callback=on_export)
                 dpg.bind_item_theme(button, shell.themes['run_button'])
-            dpg.add_text('training_list.csv (videos, labels, start_sec, end_sec, group: one group per video, so a '
-                         'video never lands in two splits) and ground_truth.csv (video-id, t-start, t-end, label).',
-                         color=colors.muted, wrap=850)
+            dpg.add_text('training_list.csv (videos, labels, start_sec, end_sec, group; held-out videos left out) '
+                         'and ground_truth.csv (video-id, t-start, t-end, label, video; the held-out videos when there '
+                         'are any).', color=colors.muted, wrap=850)
     dpg.bind_item_theme(PREVIEW, shell.themes['media'])
 
 
@@ -551,5 +610,5 @@ def shutdown() -> None:
 
 
 def _forget() -> None:
-    global _project, _video, _selected, _player, _texture_size
-    _project = _video = _selected = _player = _texture_size = None
+    global _project, _video, _selected, _player, _texture_size, _save_error
+    _project = _video = _selected = _player = _texture_size = _save_error = None
