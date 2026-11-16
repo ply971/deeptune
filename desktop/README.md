@@ -276,6 +276,10 @@ clip classifier is never used for tracking, segmenting or asking.
   model never trained on. Otherwise the page says it is not available and why, and
   withholds the number if the error model was fitted on a different number of clips.
 
+**Chapters** splits the loaded video where its scene changes. It lists each chapter with a **Go** button that
+plays the video from there, and shows a summary sheet with one thumbnail per chapter. No model and no download are
+needed. Give it a timeline run of the same video to name each chapter by what your model saw.
+
 Tick **Also show where and when the model looked** before Predict (classification runs) to also get a heatmap
 over each frame the model saw (Grad-CAM, or gradient x input for transformer backbones), a curve of how much the
 answer drops when each frame is hidden, and a check against a randomly re-initialised copy of the model. A failed

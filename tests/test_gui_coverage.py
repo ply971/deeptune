@@ -56,6 +56,7 @@ def _parsers():
     import extract_features
     import infer
     import ask
+    import chapters
     import segment
     import export_events
     import search_videos
@@ -75,7 +76,8 @@ def _parsers():
             'segment.py': segment.get_parser(),  # V1c: the Analyse page's Segment card
             'ask.py': ask.get_parser(),  # V1d: the Analyse page's Ask card
             'search_videos.py': search_videos.get_parser(),  # F1: the Search Videos page
-            'export_events.py': export_events.get_parser()}  # F4: Export events (Evaluate & Benchmarks)
+            'export_events.py': export_events.get_parser(),  # F4: Export events (Evaluate & Benchmarks)
+            'chapters.py': chapters.get_parser()}  # E1: the Analyse page's Chapters card
 
 
 PARSERS = _parsers()
@@ -89,14 +91,14 @@ SPECS = {'deeptune.py': co.DEEPTUNE_OPTIONS, 'infer.py': co.INFER_OPTIONS, 'sele
          'benchmark_mot17_e2e.py': co.MOT17_E2E_OPTIONS, 'train_cat_detector.py': co.CAT_DETECTOR_OPTIONS,
          'study_grouper_leakage.py': co.GROUPER_STUDY_OPTIONS,
          'segment.py': co.SEGMENT_OPTIONS, 'ask.py': co.ASK_OPTIONS, 'search_videos.py': co.SEARCH_OPTIONS,
-         'export_events.py': co.EXPORT_EVENTS_OPTIONS}
+         'export_events.py': co.EXPORT_EVENTS_OPTIONS, 'chapters.py': co.CHAPTER_OPTIONS}
 PAGE_PREFIXES = {'deeptune.py': 'dt', 'infer.py': 'infer', 'select_model.py': 'sel', 'ensemble.py': 'ens',
                  'extract_features.py': 'feat', 'train_feature_head.py': 'probe', 'track.py': 'track',
                  'analyse_embeddings.py': 'emb', 'localization_report.py': 'loc', 'report.py': 'evrep',
                  'abstention_fit.py': 'absfit', 'run_motion_benchmark.py': 'motion', 'timeline_untrimmed.py': 'tlx',
                  'benchmark_mot17_botsort.py': 'motpub', 'benchmark_mot17_e2e.py': 'mote2e', 'train_cat_detector.py': 'cat',
                  'study_grouper_leakage.py': 'grp', 'segment.py': 'seg', 'ask.py': 'ask', 'search_videos.py': 'srch',
-                 'export_events.py': 'exev'}
+                 'export_events.py': 'exev', 'chapters.py': 'chap'}
 TOOL = {'select_model.py': 'select_model', 'ensemble.py': 'ensemble', 'extract_features.py': 'extract_features',
         'train_feature_head.py': 'train_feature_head', 'analyse_embeddings.py': 'analyse_embeddings',
         'localization_report.py': 'localization_report', 'report.py': 'eval_report', 'abstention_fit.py': 'abstention_fit',
@@ -306,6 +308,8 @@ class Studio:
             # F4: a timeline run to export from; kept and left-out labels must differ
             ('export_events.py', 'source'): str(t / 'timeline_run'), ('export_events.py', 'labels'): ['cook'],
             ('export_events.py', 'skip_labels'): ['Background'], ('export_events.py', 'max_side'): 64,
+            # E1: a timeline run to label the chapters with; a threshold inside (0, 1]
+            ('chapters.py', 'timeline'): str(t / 'timeline_run'), ('chapters.py', 'threshold'): 0.4,
         }
         if key == 'out' and entry in TOOL:  # an output folder is created when the run starts: keep it under tmp
             return str(t / f'{TOOL[entry]}_out')
@@ -441,6 +445,23 @@ class Studio:
         if active is not None:
             active.handle.thread.join(timeout=10)
         return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_ask_message'))
+
+    # --- chapters.py: the Analyse page, Chapters (E1) ------------------------------------------------------------------
+    def press_chapters(self, set_control=None):
+        from desktop import option_widgets as ow
+        page = self.analyse_page
+        page._active = None
+        self.dpg.set_value('outdir_input', str(self.tmp / 'out'))
+        self.dpg.set_value(page.VIDEO_INPUT, str(self.clip))
+        ow.apply(co.CHAPTER_OPTIONS, page.CHAPTER_PREFIX, {})
+        if set_control is not None:
+            set_control()
+        self.captured.clear()
+        page.on_chapters_clicked()
+        active, page._active = page._active, None
+        if active is not None:
+            active.handle.thread.join(timeout=10)
+        return (self.captured[-1], '') if self.captured else (None, self.dpg.get_value('analyse_chapters_message'))
 
     # --- search_videos.py: the Search Videos page (F1), three cards with one button each --------------------------------
     # The library settings go with every button; they are tried with Add to index (no index needs to exist yet).
@@ -579,6 +600,10 @@ def _field_bindings(studio):
             '--max_frames': (lambda: dpg.set_value('analyse_segment_max_frames_input', 5), 5),
             '--save_video': (lambda: dpg.set_value('analyse_segment_save_video_checkbox', True), True),
         },
+        'chapters.py': {  # E1: set by the page itself
+            '--video': (None, str(studio.clip)),
+            '--out': (None, lambda out: Path(out).parent == t / 'out' / 'analyse-video'),
+        },
         'ask.py': {  # V1d: the Ask card's own controls
             '--video': (None, str(studio.clip)),
             '--out': (None, lambda out: Path(out).parent == t / 'out' / 'analyse-video'),
@@ -675,6 +700,10 @@ def check_flag(studio, entry, action) -> str:
     if entry == 'ask.py':
         control, expected = binding if binding is not None else (set_control, expected)
         argv, why = studio.press_ask(control)
+        return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
+    if entry == 'chapters.py':
+        control, expected = binding if binding is not None else (set_control, expected)
+        argv, why = studio.press_chapters(control)
         return f'not launched: {why[:160]}' if argv is None else _check(entry, action, argv, expected)
     if entry == 'search_videos.py':
         argv, why = studio.press_search(spec.key, set_control)

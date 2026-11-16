@@ -30,7 +30,7 @@ from desktop import config as gc
 from desktop import dpg_context as ui
 from desktop import option_widgets as ow
 from desktop.log_stream import LineBuffer
-from desktop.runner import RunHandle, start_ask_run, start_infer_run, start_segment_run, start_track_run
+from desktop.runner import RunHandle, start_ask_run, start_chapters_run, start_infer_run, start_segment_run, start_track_run
 from desktop.video_player import VideoPlayer
 from handlers.video_manifest import VIDEO_EXTENSIONS
 
@@ -39,8 +39,8 @@ PREVIEW = 'analyse_preview_container'
 TEXTURE = 'analyse_preview_texture'
 IMAGE = 'analyse_preview_image'
 VIDEO_DIALOG = 'file_dialog_analyse_video'
-PREDICT, TRACK, SEGMENT, ASK = 'predict', 'track', 'segment', 'ask'
-ACTIONS = (PREDICT, TRACK, SEGMENT, ASK)  # each has analyse_<name>_button / _stop_button / _message
+PREDICT, TRACK, SEGMENT, ASK, CHAPTERS = 'predict', 'track', 'segment', 'ask', 'chapters'
+ACTIONS = (PREDICT, TRACK, SEGMENT, ASK, CHAPTERS)  # each has analyse_<name>_button / _stop_button / _message
 SHEET_TEXTURE = 'analyse_ask_sheet_texture'  # the frames the model saw, one contact-sheet image
 EXPLAIN_TEXTURES = ('analyse_explain_sheet_texture', 'analyse_explain_curve_texture')  # F3: heatmaps, importance curve
 
@@ -84,6 +84,9 @@ class _Running:
 TRACK_PREFIX = 'track'  # widget-tag prefix of "More tracking options" (desktop/cli_options.TRACK_OPTIONS)
 SEGMENT_PREFIX = 'seg'  # widget-tag prefix of "More segmentation options" (desktop/cli_options.SEGMENT_OPTIONS)
 ASK_PREFIX = 'ask'  # widget-tag prefix of "More options for Ask" (desktop/cli_options.ASK_OPTIONS)
+CHAPTER_PREFIX = 'chap'  # widget-tag prefix of the Chapters card's options (desktop/cli_options.CHAPTER_OPTIONS)
+CHAPTER_TEXTURE = 'analyse_chapters_sheet_texture'
+_chapters: Optional[analyse.ChapterResults] = None
 _shell: Optional[Shell] = None
 _choices = analyse.RunChoices()
 _selected_run: Optional[gc.RunResults] = None
@@ -141,6 +144,7 @@ def on_load_video(sender: Any = 0, app_data: Any = None) -> None:
     _clear_tracking()
     _clear_segmentation()
     _clear_asking()
+    _clear_chapters()
     _set_overlay_buttons()
     if not check.ok:
         _original = None
@@ -820,6 +824,96 @@ def _finish_asking(active: _Running) -> None:
 _FINISHERS[ASK] = _finish_asking
 
 
+# ---------------------------------------------------------------------------
+# Chapters (E1)
+# ---------------------------------------------------------------------------
+
+def on_chapters_clicked(sender: Any = 0, app_data: Any = None) -> None:
+    if _active is not None:
+        return
+    _clear_chapters()
+    video = _video_for_action(CHAPTERS)
+    if video is None:
+        return
+    base = (_shell.output_folder() or '').strip()
+    if not base:
+        _problem(CHAPTERS, 'Choose an output folder on the Run page first. Results are saved there.')
+        return
+    options, problems = ow.read(co.CHAPTER_OPTIONS, CHAPTER_PREFIX)
+    if problems:
+        _problem(CHAPTERS, problems[0])
+        return
+    cfg = analyse.ChapterConfig(video, analyse.new_output_folder(Path(base).expanduser()), options)
+    issues = analyse.validate_chapter_config(cfg)
+    if issues:
+        _problem(CHAPTERS, issues[0])
+        return
+    _buffer.clear()
+    dpg.set_value('analyse_log_box', '')
+    try:
+        handle = start_chapters_run(cfg)
+    except Exception as exc:
+        _message(CHAPTERS, str(exc), _colors().error)
+        _shell.set_status('Could not start Chapters', _colors().error)
+        return
+    _begin(CHAPTERS, handle, cfg.out, video)
+
+
+def _finish_chapters(active: _Running) -> None:
+    global _chapters
+    results = analyse.read_chapter_results(active.out_dir)
+    if results.error:
+        _message(CHAPTERS, results.error, _colors().error)
+        _shell.set_status('Chapters failed - see the message on the page', _colors().error)
+        return
+    _chapters = results
+    _message(CHAPTERS, 'Complete.', _colors().success)
+    _shell.set_status('Chapters found', _colors().success)
+    _render_chapters(results)
+
+
+_FINISHERS[CHAPTERS] = _finish_chapters
+
+
+def on_chapter_go(sender: Any = 0, app_data: Any = None, user_data: Any = None) -> None:
+    """Play the video from the chapter's start (the original video, not an overlay)."""
+    if user_data is None or _original is None:
+        return
+    if _player is None or _showing_overlay:
+        _play(_original, overlay=False)
+    if _player is not None:
+        _player.seek(float(user_data))
+        _player.play()
+
+
+def _clear_chapters() -> None:
+    global _chapters
+    _chapters = None
+    if dpg.does_item_exist('analyse_chapters_results'):
+        dpg.delete_item('analyse_chapters_results', children_only=True)
+    if dpg.does_item_exist(CHAPTER_TEXTURE):
+        dpg.delete_item(CHAPTER_TEXTURE)
+    if dpg.does_item_exist('analyse_chapters_message'):
+        _message(CHAPTERS, '', _colors().muted)
+
+
+def _render_chapters(results: analyse.ChapterResults) -> None:
+    parent = 'analyse_chapters_results'
+    dpg.delete_item(parent, children_only=True)
+    for line in results.lines:
+        dpg.add_text(line, parent=parent, color=_colors().muted if line.startswith(('Cuts', 'Labels')) else
+                     _colors().primary, wrap=0)
+    for c in results.chapters:
+        with ui.group(horizontal=True, parent=parent):
+            dpg.add_button(label='Go', tag=f"analyse_chapter_go_{c['chapter']}", callback=on_chapter_go,
+                           user_data=float(c['start_sec']))
+            dpg.add_text(analyse.chapter_line(c))
+    if results.sheet is not None and not _add_picture(results.sheet, CHAPTER_TEXTURE, parent,
+                                                      'analyse_chapters_sheet_image'):
+        dpg.add_text('The summary sheet could not be shown.', parent=parent, color=_colors().warning, wrap=0)
+    dpg.add_text(f'Saved in {results.out}', parent=parent, color=_colors().muted, wrap=0)
+
+
 def _poll_action() -> None:
     global _active
     if _active is None:
@@ -901,8 +995,8 @@ def shutdown() -> None:
 
 def _forget_state() -> None:
     global _choices, _selected_run, _prediction, _tracking, _segmentation, _asking, _last_out_dir, _overlay_kind
-    global _player, _texture_size, _original, _overlay, _showing_overlay, _explanation
-    _explanation = None
+    global _player, _texture_size, _original, _overlay, _showing_overlay, _explanation, _chapters
+    _explanation = _chapters = None
     _choices = analyse.RunChoices()
     _selected_run = _prediction = _tracking = _segmentation = _asking = _last_out_dir = None
     _overlay_kind = 'tracker'
@@ -1152,6 +1246,8 @@ def build(shell: Shell) -> None:
         dpg.add_spacer(height=10)
         _build_ask_card(shell)
         dpg.add_spacer(height=10)
+        _build_chapters_card(shell)
+        dpg.add_spacer(height=10)
         _build_activity_card(shell)
         if analyse.RESERVED_ACTIONS:
             dpg.add_spacer(height=10)
@@ -1330,6 +1426,24 @@ def _build_ask_card(shell: Shell) -> None:
                            callback=on_stop_clicked)
         dpg.add_text('', tag='analyse_ask_message', color=colors.muted, wrap=850)
         with ui.group(tag='analyse_ask_results'):
+            pass
+
+
+def _build_chapters_card(shell: Shell) -> None:
+    colors = shell.palette
+    with shell.card('CHAPTERS'):
+        dpg.add_text('Split the video where its scene changes: a list of chapters you can jump to, a thumbnail for each '
+                     'and one summary picture. Measured from the frames, no model and no download. Give a timeline run '
+                     'of this video to name each chapter by what your model saw.', color=colors.muted, wrap=850)
+        ow.render(co.CHAPTER_OPTIONS, CHAPTER_PREFIX, None, headers=False)
+        with ui.group(horizontal=True):
+            button = dpg.add_button(tag='analyse_chapters_button', label='Find chapters', height=44,
+                                    callback=on_chapters_clicked)
+            dpg.bind_item_theme(button, shell.themes['run_button'])
+            dpg.add_button(tag='analyse_chapters_stop_button', label='Stop', height=44, enabled=False,
+                           callback=on_stop_clicked)
+        dpg.add_text('', tag='analyse_chapters_message', color=colors.muted, wrap=850)
+        with ui.group(tag='analyse_chapters_results'):
             pass
 
 

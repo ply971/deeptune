@@ -53,7 +53,7 @@ _TOOL_WORKERS = ("select_model", "ensemble", "extract_features", "train_feature_
                  "search_videos",  # F1: the Search Videos page
                  "export_events")  # F4: Export events (Evaluate & Benchmarks)
 if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", "--track-worker", "--tool-worker",
-                                           "--segment-worker", "--ask-worker"):
+                                           "--segment-worker", "--ask-worker", "--chapters-worker"):
     # PyInstaller's windowed bootloader doesn't reliably pick up
     # PYTHONIOENCODING for this process's stdio the way a plain python.exe
     # does -- confirmed by testing: even with runner.py's env=utf-8 set,
@@ -81,6 +81,9 @@ if len(sys.argv) > 1 and sys.argv[1] in ("--deeptune-worker", "--infer-worker", 
     elif sys.argv[1] == "--ask-worker":  # V1d, the Analyse Video page's Ask card
         import ask
         sys.exit(ask.cli(sys.argv[2:]))
+    elif sys.argv[1] == "--chapters-worker":  # E1, the Analyse Video page's Chapters card
+        import chapters
+        sys.exit(chapters.cli(sys.argv[2:]))
     elif sys.argv[1] == "--tool-worker":  # G1: the frozen build's select_model / ensemble / feature scripts
         import importlib
         if len(sys.argv) < 3 or sys.argv[2] not in _TOOL_WORKERS:

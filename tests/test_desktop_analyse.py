@@ -2119,3 +2119,73 @@ def test_explain_box_on_a_regression_run_is_refused_before_launching(ui, tmp_pat
     ui.dpg.set_value('analyse_explain_checkbox', True)
     dispatch(ui, 'analyse_predict_button')
     assert 'for classification runs' in ui.dpg.get_value('analyse_predict_message')
+
+
+
+# ---------------------------------------------------------------------------
+# E1: Chapters
+# ---------------------------------------------------------------------------
+
+def test_chapters_card_runs_chapters_py_lists_the_chapters_and_go_jumps_the_player(ui, tmp_path):
+    from tests.test_chapters import write_scenes
+    video = write_scenes(tmp_path / 'scenes.mp4', [30, 30, 30])
+    open_page(ui, tmp_path, video=video)
+    dispatch(ui, 'analyse_chapters_button')
+    assert ui.dpg.get_item_configuration('analyse_predict_button')['enabled'] is False
+    wait_for_action(ui)
+    assert 'Complete' in ui.dpg.get_value('analyse_chapters_message'), ui.dpg.get_value('analyse_log_box')[-800:]
+    results = text_under(ui, 'analyse_chapters_results')
+    assert '3 chapter(s)' in results and '2.  0:03 - 0:06' in results and 'no model' in results
+    assert ui.dpg.does_item_exist('analyse_chapters_sheet_image')
+    assert analyse_page._chapters is not None and analyse_page._chapters.out.parent.name == 'analyse-video'
+    dispatch(ui, 'analyse_chapter_go_3')
+    assert analyse_page._player is not None and not analyse_page._showing_overlay
+    assert analyse_page._player.path == video
+    # another video drops the chapters
+    other = write_scenes(tmp_path / 'other.mp4', [20])
+    ui.dpg.set_value(analyse_page.VIDEO_INPUT, str(other))
+    dispatch(ui, 'analyse_load_button')
+    assert not text_under(ui, 'analyse_chapters_results') and analyse_page._chapters is None
+
+
+@pytest.mark.parametrize('values, message', [
+    ({'threshold': 1.5}, 'at most 1'),
+    ({'sample_fps': 0.0}, 'above 0'),
+    ({'timeline': 'C:/nowhere-at-all'}, 'timeline run wrote'),
+])
+def test_chapters_settings_mistakes_are_refused_before_launching(ui, tmp_path, clip, monkeypatch, values, message):
+    from desktop import cli_options as co
+    from desktop import option_widgets as ow
+    monkeypatch.setattr(analyse_page, 'start_chapters_run', lambda cfg: pytest.fail('must not launch'))
+    open_page(ui, tmp_path, video=clip)
+    ow.apply(co.CHAPTER_OPTIONS, analyse_page.CHAPTER_PREFIX, values)
+    dispatch(ui, 'analyse_chapters_button')
+    assert message in ui.dpg.get_value('analyse_chapters_message')
+
+
+def test_chapters_without_a_video_asks_for_one(ui, tmp_path, monkeypatch):
+    monkeypatch.setattr(analyse_page, 'start_chapters_run', lambda cfg: pytest.fail('must not launch'))
+    open_page(ui, tmp_path)
+    dispatch(ui, 'analyse_chapters_button')
+    assert 'Choose a video' in ui.dpg.get_value('analyse_chapters_message')
+
+
+def test_chapter_argv_is_accepted_by_chapters_py(tmp_path, clip):
+    import chapters
+    cfg = analyse.ChapterConfig(clip, tmp_path / 'o', {'threshold': 0.4, 'min_chapter_sec': 1.0})
+    assert analyse.validate_chapter_config(cfg) == []
+    parsed = chapters.get_parser().parse_args(analyse.build_chapter_argv(cfg))
+    assert parsed.threshold == 0.4 and parsed.min_chapter_sec == 1.0 and parsed.sample_fps == 2.0
+
+
+@pytest.mark.parametrize('content', ['{', '{"chapters": [{"chapter": 1}]}', '[]'])
+def test_an_unusable_chapters_result_is_an_error_not_a_crash(tmp_path, content):
+    (tmp_path / 'chapters.json').write_text(content, encoding='utf-8')
+    results = analyse.read_chapter_results(tmp_path)
+    assert results.error and not results.chapters
+
+
+def test_chapter_lines_show_times_and_labels():
+    line = analyse.chapter_line({'chapter': 2, 'start_sec': 65.0, 'end_sec': 3725.0, 'duration_sec': 3660.0,
+                                 'label': 'cook', 'label_share': 0.8})
+    assert line == '2.  1:05 - 1:02:05  (3660.0 s)  cook (80% of it)'

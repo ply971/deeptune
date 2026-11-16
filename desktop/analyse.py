@@ -1191,6 +1191,97 @@ def ask_question_hint(question: object) -> str:
 
 
 @dataclass
+class ChapterConfig:
+    video: Optional[Path] = None
+    out: Optional[Path] = None
+    options: dict = field(default_factory=dict)  # desktop/cli_options.CHAPTER_OPTIONS
+
+
+def build_chapter_argv(cfg: ChapterConfig) -> list[str]:
+    if cfg.video is None or cfg.out is None:
+        raise ValueError('A video and an output folder are required.')
+    return ['--video', str(cfg.video), '--out', str(cfg.out), *co.options_argv(co.CHAPTER_OPTIONS, cfg.options or {})]
+
+
+def validate_chapter_config(cfg: ChapterConfig) -> list[str]:
+    """chapters.py's checks (chapters.check_args), before anything starts."""
+    values, issues = co.coerce_values(co.CHAPTER_OPTIONS, cfg.options or {})
+    check = check_video(cfg.video)
+    if not check.ok:
+        issues.append(check.error)
+    if issues:
+        return issues
+    by = co.by_key(co.CHAPTER_OPTIONS)
+    values = {key: values.get(key, opt.default) for key, opt in by.items()}  # unset controls keep their defaults
+    if not 0 < float(values.get('sample_fps') or 0) <= 30:
+        issues.append('Frames compared per second: above 0 and at most 30.')
+    threshold = values.get('threshold')
+    if threshold is not None and not 0 < float(threshold) <= 1:
+        issues.append('Change that counts as a cut: above 0 and at most 1 (or blank for automatic).')
+    if float(values.get('min_chapter_sec') or 0) < 0:
+        issues.append('Shortest chapter cannot be negative.')
+    timeline = values.get('timeline')
+    if timeline:
+        from analysis.event_export import detect_source
+        try:
+            if detect_source(Path(timeline).expanduser()) != 'timeline':
+                raise ValueError
+        except ValueError:
+            issues.append('Label with a timeline run: choose the folder a timeline run wrote (segments.csv and '
+                          'timeline_run.json).')
+    return issues
+
+
+@dataclass
+class ChapterResults:
+    out: Path
+    chapters: list = field(default_factory=list)  # dicts from chapters.json
+    lines: list = field(default_factory=list)
+    sheet: Optional[Path] = None
+    error: str = ''
+
+
+def _clock(seconds: float) -> str:
+    seconds = int(round(float(seconds)))
+    return f'{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}' if seconds >= 3600 else \
+        f'{seconds // 60}:{seconds % 60:02d}'
+
+
+def chapter_line(c: dict) -> str:
+    text = f"{c['chapter']}.  {_clock(c['start_sec'])} - {_clock(c['end_sec'])}  ({float(c['duration_sec']):.1f} s)"
+    if c.get('label'):
+        text += f"  {c['label']} ({float(c.get('label_share') or 0):.0%} of it)"
+    return text
+
+
+def read_chapter_results(out: Path) -> ChapterResults:
+    """What one chapters.py run wrote. Never raises on bad files."""
+    results = ChapterResults(Path(out))
+    record, problem = _read_json_object(Path(out) / 'chapters.json')
+    if record is None:
+        results.error = f'Chapters finished but its result could not be used: {problem}'
+        return results
+    try:
+        results.chapters = [dict(c) for c in record['chapters']]
+        for c in results.chapters:
+            chapter_line(c)
+        auto = 'automatic' if record.get('threshold_auto') else 'yours'
+        results.lines.append(f"{len(results.chapters)} chapter(s) in {_clock(record['duration_sec'])}: "
+                             f"{record['cuts_kept']} cut(s) kept of {record['cuts_found']} found (change threshold "
+                             f"{float(record['threshold']):.2f}, {auto}).")
+    except (KeyError, TypeError, ValueError) as exc:
+        results.error = f'Chapters finished but chapters.json could not be read: {exc}'
+        results.chapters = []
+        return results
+    results.lines.append('Cuts are measured from colour changes between frames (no model); slow fades can be missed.')
+    if record.get('labels_kind') == 'model_output':
+        results.lines.append('Labels are your model\'s timeline predictions (model output), not checked results.')
+    sheet = Path(out) / 'summary_sheet.png'
+    results.sheet = sheet if sheet.is_file() and sheet.stat().st_size > 0 else None
+    return results
+
+
+@dataclass
 class AskConfig:
     video: Optional[Path] = None
     out: Optional[Path] = None

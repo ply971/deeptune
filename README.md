@@ -1125,6 +1125,22 @@ filters that leave nothing, are warned about. A folder that already holds an exp
 `--overwrite` is given, because event numbers change with the filters and old clips would point at the wrong
 events. A search keeps only its top moments, so its totals are not how much of the folder shows the query. The app's Evaluate & Benchmarks page has it as **Export events**.
 
+## Chapters: where a video's scene changes
+
+```bash
+python chapters.py --video talk.mp4 --out runs/chapters
+python chapters.py --video talk.mp4 --out runs/chapters --timeline runs/tl   # name chapters by a timeline run
+```
+
+Frames are compared at `--sample_fps` (default 2) by colour histogram (HSV, Bhattacharyya distance). A change above
+the threshold is a cut, placed on the exact frame. The automatic threshold is the median plus 6 x the robust
+spread of the video's own changes, and never below 0.3; `--threshold` sets it. Cuts closer than `--min_chapter_sec`
+(default 2) to a stronger one are dropped. Writes `chapters.csv`, `chapters.json`, a thumbnail per chapter and
+`summary_sheet.png`. The cuts are measured, not a model's output. Hard cuts are found well, slow fades can be
+missed, and a big change inside one scene (a flash) can count as a cut. With `--timeline`, each chapter gets the
+class the model predicted for most of it (model output). In the app: the **Chapters** card on Analyse Video, whose
+**Go** buttons play the video from each chapter.
+
 ## Explain a prediction: where and when the model looked
 
 ```bash

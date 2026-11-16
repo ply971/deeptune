@@ -731,6 +731,18 @@ SEGMENT_OPTIONS = (
 # ---------------------------------------------------------------------------------------------------------------------
 # ask.py (Analyse Video page, Ask card, V1d). The question, frames, window and model are the card's own controls.
 # ---------------------------------------------------------------------------------------------------------------------
+# chapters.py (E1): the Analyse page's Chapters card. --video and --out come from the page.
+CHAPTER_OPTIONS = (
+    Opt('--sample_fps', FLOAT, 'Frames compared per second', 'Cuts are then placed on the exact frame. More is slower '
+        'and finds very short scenes.', 2.0),
+    Opt('--threshold', OPT_FLOAT, 'Change that counts as a cut (0-1)', 'Blank: automatic, from the video\'s own changes. '
+        'Lower finds more chapters.', None),
+    Opt('--min_chapter_sec', FLOAT, 'Shortest chapter (s)', 'Weaker cuts closer than this to a stronger one are dropped.',
+        2.0),
+    Opt('--timeline', TEXT, 'Label with a timeline run (optional)', 'A timeline run of this video (Test page, "Analyse '
+        'each video as a timeline"): each chapter gets the class your model predicted for most of it.', None,
+        browse='folder'),
+)
 ASK_MORE = 'More options for Ask'
 ASK_OPTIONS = (
     Opt('--fallback_model', TEXT, 'Fallback model', 'Answers when the first model does not fit in GPU memory. Blank: '
