@@ -319,7 +319,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    truth, prediction = pd.read_csv(args.ground_truth), pd.read_csv(args.predictions)
+    truth = pd.read_csv(args.ground_truth, dtype={'video-id': str})  # a video called 0001 keeps its id
+    prediction = pd.read_csv(args.predictions, dtype={'video-id': str})
     report = localization_report(truth, prediction, boundary_tiou=args.boundary_tiou)
     if args.uncertainty_column:
         _check_columns(prediction, (args.uncertainty_column,), 'prediction')

@@ -150,16 +150,130 @@ def test_two_videos_with_the_same_name_get_different_groups(tmp_path):
     assert list(table['group']) == ['clip', 'clip_1']
 
 
-def test_ground_truth_uses_the_timeline_video_ids_and_scores_in_the_localisation_report(project, clips, tmp_path):
-    from analysis.timeline import _unique_ids
-    project.add_segment(clips[0], 0, 2, 'cook')
-    project.add_segment(clips[1], 1, 3, 'wash')
-    truth = pd.read_csv(project.export_ground_truth(tmp_path / 'gt.csv'))
-    assert list(truth.columns) == list(lb.GROUND_TRUTH_COLUMNS)
-    assert set(truth['video-id']) <= set(_unique_ids(project.videos))
-    from evaluators.video.localization_report import detection_map
-    result = detection_map(truth, truth.assign(score=1.0))  # the ground truth as its own prediction scores perfectly
-    assert all(v == pytest.approx(1.0) for v in result['map_per_threshold'].values())
+def _red_then_blue(frame):
+    import numpy as np
+    mid = (frame['start_sec'].to_numpy() + frame['end_sec'].to_numpy()) / 2
+    return np.stack([mid < 3, mid >= 3], 1).astype(float)
+
+
+def _timeline(videos, out, ground_truth=None):
+    from analysis import timeline
+    return timeline.run_video_timelines([str(v) for v in videos], out, ['red', 'blue'], _red_then_blue,
+                                        {'window_sec': 1.0, 'stride_sec': 1.0, 'smooth_windows': 1}, backend='opencv',
+                                        ground_truth=ground_truth, log=lambda m: None)
+
+
+def test_ground_truth_is_matched_by_path_whatever_the_order_and_names_of_the_analysed_videos(tmp_path):
+    """Three videos called clip / clip / clip_1 (review repro C): the timeline runs on them in another order, and
+    each video's truth is still scored against that video's predictions."""
+    paths = []
+    for folder, name in (('a', 'clip'), ('b', 'clip'), ('c', 'clip_1')):
+        (tmp_path / folder).mkdir()
+        paths.append(write_video(tmp_path / folder / f'{name}.mp4', [('red', 3), ('blue', 3)]))
+    p = lb.LabelProject(path=tmp_path / 'p.json')
+    p.add_videos(paths, duration_of=lb.video_duration)
+    for v in paths:
+        p.add_segment(v, 0, 3, 'red')
+        p.add_segment(v, 3, 6, 'blue')
+    truth = pd.read_csv(p.export_ground_truth(tmp_path / 'gt.csv'), dtype={'video-id': str})
+    assert list(truth.columns) == list(lb.GROUND_TRUTH_COLUMNS) and truth['video-id'].nunique() == 3  # no collision
+    record = _timeline(list(reversed(paths)), tmp_path / 'run', tmp_path / 'gt.csv')
+    assert record['metrics']['n_videos'] == 3
+    assert record['metrics']['detection_map']['map_per_threshold']['0.5'] == pytest.approx(1.0)
+    wrong = truth.copy()  # control: if a's truth is swapped (blue first), the score must drop
+    swap = wrong['video'] == str(paths[0].resolve())
+    wrong.loc[swap, 'label'] = wrong.loc[swap, 'label'].map({'red': 'blue', 'blue': 'red'})
+    wrong.to_csv(tmp_path / 'wrong.csv', index=False)
+    worse = _timeline(list(reversed(paths)), tmp_path / 'run2', tmp_path / 'wrong.csv')
+    assert worse['metrics']['detection_map']['map_per_threshold']['0.5'] < 1.0
+
+
+def test_a_video_called_0001_keeps_its_id_through_import_and_scoring(tmp_path):
+    (tmp_path / 'v').mkdir()
+    clip = write_video(tmp_path / 'v' / '0001.mp4', [('red', 3), ('blue', 3)])
+    _timeline([clip], tmp_path / 'run')
+    p = lb.LabelProject(path=tmp_path / 'p.json')
+    assert p.import_timeline(tmp_path / 'run') == (2, 0)
+    for s in list(p.segments):
+        p.accept(s)
+    p.export_ground_truth(tmp_path / 'gt.csv')
+    record = _timeline([clip], tmp_path / 'run2', tmp_path / 'gt.csv')
+    assert record['metrics']['n_videos'] == 1
+    from evaluators.video import localization_report
+    assert localization_report.main(['--ground_truth', str(tmp_path / 'gt.csv'), '--predictions',
+                                     str(tmp_path / 'run' / 'segments.csv'), '--out', str(tmp_path / 'rep')]) == 0
+    report = json.loads((tmp_path / 'rep' / 'localization_report.json').read_text(encoding='utf-8'))
+    assert report['detection']['map_per_threshold']['0.5'] == pytest.approx(1.0)
+
+
+def test_held_out_videos_go_to_the_ground_truth_only(project, clips, tmp_path):
+    for c in clips:
+        project.add_segment(c, 0, 2, 'cook')
+    project.set_held_out(clips[2], True)
+    manifest = pd.read_csv(project.export_manifest(tmp_path / 'm.csv'))
+    truth = pd.read_csv(project.export_ground_truth(tmp_path / 'g.csv'))
+    held = str(clips[2].resolve())
+    assert held not in set(manifest['videos']) and set(truth['video']) == {held}
+    assert not any('held out' in w for w in project.training_warnings())
+    project.set_held_out(clips[2], False)
+    assert any('No labelled video is held out' in w for w in project.training_warnings())
+    assert len(pd.read_csv(project.export_ground_truth(tmp_path / 'g2.csv'))) == 3  # none held out: all, with the warning
+    for c in clips:
+        project.set_held_out(c, True)
+    with pytest.raises(ValueError, match='not held out'):
+        project.export_manifest(tmp_path / 'm3.csv')
+
+
+def test_videos_of_one_session_share_a_group_and_the_setting_is_saved(project, clips, tmp_path):
+    for c in clips:
+        project.add_segment(c, 0, 2, 'cook')
+    project.set_group(clips[0], 'monday')
+    project.set_group(clips[1], 'monday')
+    with pytest.raises(ValueError, match='comma'):
+        project.set_group(clips[2], 'a,b')
+    project.set_held_out(clips[2], True)
+    project.save()
+    again = lb.LabelProject.load(project.path)
+    table = pd.read_csv(again.export_manifest(tmp_path / 'm.csv'))
+    assert set(table['group']) == {'monday'} and again.is_held_out(clips[2])
+    again.set_group(clips[0], '')
+    assert again.video_groups()[lb._key(clips[0])] == 'kitchen'
+    assert again.remove_video(clips[2]) == 1 and not again.held_out
+
+
+def test_the_exported_list_trains_with_the_command_the_app_shows(project, clips, tmp_path, monkeypatch):
+    """The flags come from LabelProject.train_args, which the page's export message prints."""
+    from tests.test_video_pipeline_e2e import SMALL
+    import desktop.config as config
+    import embed.video.embed as embed_mod
+    import evaluators.video.evaluate as eval_mod
+    import inference.video as infer_mod
+    import trainers.video.train as train_mod
+    for module in (train_mod, eval_mod, embed_mod, infer_mod):
+        monkeypatch.setattr(module, 'transformations', SMALL)
+    monkeypatch.setattr(config, 'MODEL_VERSIONS_BY_MODALITY',
+                        {**config.MODEL_VERSIONS_BY_MODALITY,
+                         'video': [*config.MODEL_VERSIONS_BY_MODALITY['video'], 'dummy_video3d']})
+    more = []
+    for i in range(3):
+        d = tmp_path / f'more{i}'
+        d.mkdir()
+        more.append(write_video(d / f'extra{i}.mp4', [('red', 3), ('blue', 3)]))
+    for c in [*clips, *more]:
+        project.add_segment(c, 0, 3, 'red')
+        project.add_segment(c, 3, 6, 'blue')
+    manifest = project.export_manifest(tmp_path / 'export' / 'training_list.csv')
+    import deeptune
+    out = tmp_path / 'out'
+    deeptune.main([*project.train_args(manifest), '--out', str(out), '--model_version', 'dummy_video3d',
+                   '--num_epochs', '1', '--batch_size', '4', '--num_frames', '2', '--added_layers', '1',
+                   '--embed_size', '16', '--fixed-seed'])
+    run = next(out.glob('deeptune-*'))
+    splits = {f.stem: pd.read_parquet(f) for f in run.glob('data_splits_*/*_split.parquet')}
+    assert set(splits) == {'train_split', 'val_split', 'test_split'}
+    groups = [set(f['group']) for f in splits.values()]
+    assert not (groups[0] & groups[1] or groups[0] & groups[2] or groups[1] & groups[2])  # a video in one split only
+    assert {'start_sec', 'end_sec'} <= set(splits['train_split'].columns)
 
 
 def test_nothing_confirmed_means_nothing_to_export(project, clips, tmp_path):
@@ -178,6 +292,7 @@ def test_warnings_say_what_will_make_training_weak(project, clips):
         project.add_segment(c, 2, 3, 'wash')
         project.add_segment(c, 4, 5, 'cook')
     project.add_segment(clips[0], 6, 7, 'eat', status=lb.PROPOSED)
+    project.set_held_out(clips[0], True)
     assert project.training_warnings() == ['1 proposed segment(s) are not exported until you accept them.']
 
 
@@ -195,12 +310,43 @@ def write_timeline(run: Path, clips) -> Path:
 
 def test_a_timeline_runs_segments_become_proposals(project, clips, tmp_path):
     run = write_timeline(tmp_path / 'tl', clips)
-    assert project.import_timeline(run, min_score=0.5, skip_labels=['Background']) == 1
+    assert project.import_timeline(run, min_score=0.5, skip_labels=['Background']) == (1, 1)  # gone.mp4 skipped
     (seg,) = project.segments
     assert (Path(seg.video), seg.label, seg.status, seg.score, seg.source) == (
         clips[0].resolve(), 'cook', lb.PROPOSED, 0.9, 'timeline:tl')
-    assert project.import_timeline(run, min_score=0.5, skip_labels=['Background']) == 0  # no duplicates
-    assert project.import_timeline(run) == 2  # Background and the low-score one; the missing file is skipped
+    assert project.import_timeline(run, min_score=0.5, skip_labels=['Background']) == (0, 1)  # no duplicates
+    assert project.import_timeline(run) == (2, 1)  # Background and the low-score one
+
+
+def test_a_bad_timeline_row_is_skipped_and_an_end_past_the_video_is_cut(project, clips, tmp_path):
+    """Review repro D: an end a little past the video's length used to raise half-way through the import."""
+    run = tmp_path / 'tl'
+    run.mkdir()
+    (run / 'timeline_run.json').write_text(json.dumps({'videos': [{'video': str(clips[0]), 'video_id': 'kitchen'}]}),
+                                           encoding='utf-8')
+    d = project.durations[lb._key(clips[0])]
+    pd.DataFrame([['kitchen', 0.0, 2.0, 'cook', 0.9], ['kitchen', 5.0, d + 0.1, 'wash', 0.9],
+                  ['kitchen', 3.0, 3.0, 'eat', 0.9]],
+                 columns=['video-id', 't-start', 't-end', 'label', 'score']).to_csv(run / 'segments.csv', index=False)
+    assert project.import_timeline(run) == (2, 1)  # the empty one is skipped
+    ends = sorted(s.end_sec for s in project.segments)
+    assert ends == [2.0, pytest.approx(d, abs=1e-3)]
+
+
+def test_a_failing_import_leaves_the_project_as_it_was(project, clips, tmp_path, monkeypatch):
+    run = write_timeline(tmp_path / 'tl', clips)
+    real = lb.LabelProject.add_segment
+    calls = []
+
+    def failing(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError('disk gone')
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(lb.LabelProject, 'add_segment', failing)
+    with pytest.raises(RuntimeError):
+        project.import_timeline(run)
+    assert project.segments == []  # the first proposal was made on a copy only
 
 
 def test_the_real_timeline_writer_is_read(project, clips, tmp_path):
@@ -214,7 +360,8 @@ def test_the_real_timeline_writer_is_read(project, clips, tmp_path):
         return np.stack([mid < 4, mid >= 4], 1).astype(float)
     timeline.run_video_timelines([str(clips[0])], tmp_path / 'run', ['red', 'blue'], score_rows,
                                  {'window_sec': 1.0, 'stride_sec': 1.0, 'smooth_windows': 1}, backend='opencv')
-    assert project.import_timeline(tmp_path / 'run') >= 2
+    added, skipped = project.import_timeline(tmp_path / 'run')
+    assert added >= 2 and skipped == 0
     assert {s.label for s in project.segments} == {'red', 'blue'}
 
 
@@ -225,8 +372,8 @@ def test_search_moments_become_proposals_with_the_given_label(project, clips, tm
     search_videos.run(['--index', str(tmp_path / 'idx'), '--add', str(clips[0].parent)], embedder_factory=lambda n: emb)
     search_videos.run(['--index', str(tmp_path / 'idx'), '--text', 'red', '--smooth', '1', '--out', str(tmp_path / 's')],
                       embedder_factory=lambda n: emb)
-    added = project.import_search(tmp_path / 's', 'red part', top_k=2)
-    assert 1 <= added <= 2
+    added, skipped = project.import_search(tmp_path / 's', 'red part', top_k=2)
+    assert 1 <= added <= 2 and skipped == 0
     for seg in project.segments:
         assert seg.label == 'red part' and seg.status == lb.PROPOSED and seg.source == 'search'
         assert seg.start_sec < 4.5 and seg.end_sec <= project.durations[lb._key(seg.video)] + 1e-6
