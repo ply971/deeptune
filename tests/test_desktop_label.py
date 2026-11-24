@@ -144,7 +144,9 @@ def test_export_writes_both_files_and_warns_about_thin_labels(ui, clips, tmp_pat
     dpg.set_value('label_export_input', str(tmp_path / 'out'))
     _press(dpg, 'label_export_button')
     message = dpg.get_value('label_message')
-    command = f'python deeptune.py --modality video --df {tmp_path / "out" / "training_list.csv"} --raw-data'
+    manifest = str(tmp_path / 'out' / 'training_list.csv')
+    shown = f'"{manifest}"' if ' ' in manifest else manifest  # a path with a space is quoted so it can be pasted
+    command = f'python deeptune.py --modality video --df {shown} --raw-data'
     assert command in message and 'two labels' in message and 'No labelled video is held out' in message
     table = pd.read_csv(tmp_path / 'out' / 'training_list.csv')
     assert list(table.columns) == list(lb.MANIFEST_COLUMNS) and len(table) == 1
