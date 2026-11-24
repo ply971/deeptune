@@ -13,6 +13,7 @@ Keep entries short and factual. This is the handoff between sessions.
 | + Training basics (T1), Analyse Video (V1a) | merged with review fixes; GPU and real-video gate open | full suite 1191 passed, 5 skipped (CPU) | `8314d32`, `94c5ecd` |
 | + Analyse Video Segment (V1c) and Ask (V1d) | merged (via `video/merge-ME-SA`, review V-068/V-069); GPU gates pass (SAM 2.1 IoU 1.000 flat memory; Qwen3.5-2B and 0.8B fallback) | full suite 2644 passed, 5 skipped (CPU) | `6a38afd`, `2753411` |
 | + Embedding layer on every video learner, grouper study (supervisor) | merged; df-analyze export done, df-analyze on train/test files running 2026-11-15 | full suite 2644 passed, 5 skipped (CPU) | `9201c1c` |
+| + Useful features F1-F4, E1 (search, labelling, explain, batch export, chapters) + decoder fixes | merged into `video-analysis` 2026-11-24 (fast-forward from `video/merge-useful`) | full suite 2869 passed, 5 skipped + seed_study 6 passed (CPU); pip check clean | `8d45532` |
 | 3 Temporal models | merged (B2); target reworded by the user; GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `569790b` |
 | 4 Timeline + CtxPL localisation + unsupervised | A + C merged (review V-061); timeline measured on the GPU (r3d_18 mAP@0.5 0.600, synthetic untrimmed task); B (CtxPL) not started, optional (user, 2026-11-13) | full suite 2361 passed, 5 skipped at merge (CPU) | `3552eca`, `8c12c9c` |
 | 5 Evaluation | merged (B3); 5-fold assurance report, `check.ps1`, GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `cb5d761` |
@@ -21,6 +22,22 @@ Keep entries short and factual. This is the handoff between sessions.
 | 8 GPU experiments, CtxPL reproduction, report | not started | | |
 
 ## Session log
+
+### 2026-11-24 - Final integration, real-feature runs, final talk deck
+- Full CPU suite on `video/merge-useful` (CUDA hidden): **2869 passed, 5 skipped, 6 deselected, 105 warnings in 1553.06s**;
+  seed studies: **6 passed, 2874 deselected in 417.12s**; `pip check`: No broken requirements found.
+  Logs/JUnit in `.claude/wt/MU/.artifacts/final-suite/`.
+- Fast-forwarded `video-analysis` to `video/merge-useful` (`8d45532`): F1 text search, F2 labelling, F3 explain,
+  F4 batch export, E1 chapters, decoder fixes `bdb708d`/`78fc043` are now on the main branch.
+- Real GPU runs for the deck (outputs in `deeptune-demo/presentation/final/`): text search over 75 unseen UCF101 clips,
+  4 queries, top-5 all from the right class (20/20); SigLIP zero-shot 67/75 (all 8 misses Basketball -> BasketballDunk);
+  SAM 2.1 segment "person" on a baseball clip (10 objects, 74 frames); Qwen3.5-2B Ask on the stitched six-action video
+  listed all six activities in order (4.3 GB, 45 s); timeline, chapters and explain (sanity check fails on 2 of 3 clips, shown as is).
+- Final talk deck (19 slides, private): https://claude.ai/artifact/5zFVifDcRazmLtqvE37W8m ;
+  notes page https://claude.ai/artifact/QECyzVPDJqYLYagCdyrt1S . Sources in `.artifacts/deck-final/` (not committed).
+- Started the V-JEPA 2 LoRA resume (`D:/DeepTuneBenchmarks/overnight-1124/run-lora-resume.ps1`, out `ucf101-vjepa2-lora04`);
+  it resumed from epoch 1 (1072 updates). About 50 min per epoch; result not in the deck yet.
+- Open: LoRA final test number; Phase 6/8 items as on the board; CtxPL still optional.
 
 ### 2026-11-16 - Codex continuation of merge-useful: decoder reviewed and corrected; full suite waits for RAM
 - Resumed Claude's first open item in `.claude/wt/MU`, `video/merge-useful`.
