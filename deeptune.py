@@ -666,7 +666,26 @@ def main(argv=None):
 
     
 
+def ensure_utf8_stdio():
+    """Make stdout/stderr UTF-8 so the emoji status lines can't crash a finished run.
+
+    On Windows, output redirected to a file defaults to cp1252, and the report
+    titles (e.g. print_training_log_table) raised UnicodeEncodeError after the
+    test results and embeddings were already saved. The desktop worker does the
+    same in desktop/app.py.
+    """
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 if __name__ == "__main__":
+    ensure_utf8_stdio()
     main()
 
 
