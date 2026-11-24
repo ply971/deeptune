@@ -46,7 +46,14 @@ Keep entries short and factual. This is the handoff between sessions.
 - Bug (not fixed, for later): after test + embeddings, `deeptune.py` crashed in `helpers.print_training_log_table`
   printing an emoji to a cp1252 console (`UnicodeEncodeError '\U0001f4cd'`). All outputs were already saved;
   redirecting stdout to a file on Windows triggers it. Fix: reconfigure stdout to UTF-8 or drop the emoji.
-- Open: LoRA on splits 2 and 3 and more seeds; Phase 6/8 items as on the board; CtxPL still optional.
+- Evening: CLI stdout fix + `scripts/make_submission.py` + `HOW_TO_RUN.md` (473d577). Suite (CPU): 1 failed, 2871 passed,
+  5 skipped, 6 deselected in 1951 s. The failure (`test_desktop_label::test_export_writes_both_files_and_warns_about_thin_labels`)
+  is a test weakness: with a pytest temp dir containing a space the app quotes the path, the test expects it unquoted;
+  12/12 pass with a space-free `--basetemp`. Test not changed: needs the user's OK. Submission zip: 434 files, 2.4 MB.
+- User asked to drop the deck's "What did not work" slide unless every item could be done; only the fine-tune could,
+  so the slide is out of the order (deck v15, 18 slides; file kept). LoRA splits 2 and 3, same recipe, started 20:24
+  in its own window: `D:/DeepTuneBenchmarks/overnight-1124/run-lora-splits23.ps1`, logs `results/ucf101-vjepa2-lora-split{2,3}.log`.
+- Open: LoRA splits 2/3 results (about 10 h); Phase 6/8 items as on the board; CtxPL still optional.
 
 ### 2026-11-16 - Codex continuation of merge-useful: decoder reviewed and corrected; full suite waits for RAM
 - Resumed Claude's first open item in `.claude/wt/MU`, `video/merge-useful`.
