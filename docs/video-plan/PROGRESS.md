@@ -36,8 +36,17 @@ Keep entries short and factual. This is the handoff between sessions.
 - Final talk deck (19 slides, private): https://claude.ai/artifact/5zFVifDcRazmLtqvE37W8m ;
   notes page https://claude.ai/artifact/QECyzVPDJqYLYagCdyrt1S . Sources in `.artifacts/deck-final/` (not committed).
 - Started the V-JEPA 2 LoRA resume (`D:/DeepTuneBenchmarks/overnight-1124/run-lora-resume.ps1`, out `ucf101-vjepa2-lora04`);
-  it resumed from epoch 1 (1072 updates). About 50 min per epoch; result not in the deck yet.
-- Open: LoRA final test number; Phase 6/8 items as on the board; CtxPL still optional.
+  it resumed from epoch 1 (1072 updates). About 50 min per epoch.
+- **LoRA result (finished 11:44):** V-JEPA 2 ViT-L, LoRA rank 16 (2.66 M trainable, 0.87 %), 5 epochs, bf16, batch 2,
+  16 frames, seed 0, best epoch chosen on grouped val (99.4 %). **Official split-1 test: 97.94 % (3,705/3,783),
+  macro F1 0.979, AUROC 0.9996**; group bootstrap over 707 groups, 10,000 draws: 95 % CI 97.1-98.7. Test scored once.
+  +5.6 points over the frozen ensemble (92.3 %). Caveats: split 1 only, one seed; possible UCF101 overlap with
+  V-JEPA 2 pretraining not checked. Output `D:/DeepTuneBenchmarks/results/ucf101-vjepa2-lora04/deeptune-20261124-exp1/`.
+- Deck results / limits / next slides and the notes page updated with this number (deck Version 13, notes Version 3).
+- Bug (not fixed, for later): after test + embeddings, `deeptune.py` crashed in `helpers.print_training_log_table`
+  printing an emoji to a cp1252 console (`UnicodeEncodeError '\U0001f4cd'`). All outputs were already saved;
+  redirecting stdout to a file on Windows triggers it. Fix: reconfigure stdout to UTF-8 or drop the emoji.
+- Open: LoRA on splits 2 and 3 and more seeds; Phase 6/8 items as on the board; CtxPL still optional.
 
 ### 2026-11-16 - Codex continuation of merge-useful: decoder reviewed and corrected; full suite waits for RAM
 - Resumed Claude's first open item in `.claude/wt/MU`, `video/merge-useful`.
