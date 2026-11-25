@@ -40,9 +40,10 @@ Keep entries short and factual. This is the handoff between sessions.
   2.64x the centre prior, 3.75x the other-mask baseline and 2.86x random weights.
 - Explain sanity check rerun on the three Nov 24 clips with the current code: same verdicts (Archery passed 0.24;
   BalanceBeam 0.56 and BaseballPitch 0.60 failed). With six more unseen clips (all passed): 7 of 9 real clips pass.
-- **Final deck redesigned** (v22, 20 slides) and notes page v8. It has the three-split result, a "shortcut" slide
-  (strips of `scene_bias_test_00059` with the object mask outlined) and a live-demo slide. "What did not work" stays a
-  backup slide after "Thank you. Questions?" (the user's Nov 24 request). Sources in `.artifacts/deck-final/` (not committed).
+- **Final deck redesigned** (v23, 19 slides) and notes page v9. It has the three-split result, a "shortcut" slide
+  (strips of `scene_bias_test_00059` with the object mask outlined) and a live-demo slide. The user had the "What did
+  not work" slide removed. The notes page ends with 32 likely questions and spoken answers (source
+  `.artifacts/deck-final/qa.md`, copy `deeptune-demo/FINAL_QA.md`). Sources in `.artifacts/deck-final/` (not committed).
 - **Live demo rehearsed in the real app** (CPU, GPU hidden) by `deeptune-demo/presentation/final/rehearse_gui.py`:
   - Find chapters on `five_scenes.mp4`: 1.2 s, 5 chapters at the true joins.
   - Search "a baby crawling on the floor": 15.7 s, top five all BabyCrawling, #1 `g22_c02` at 87 %.
