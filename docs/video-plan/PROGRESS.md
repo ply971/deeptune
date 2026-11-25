@@ -23,6 +23,20 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-25 - LoRA splits 2/3 and df-analyze restarted after last night's stop
+- 01:09 the user stopped everything (`overnight-1124/paused-pids.txt`), then the laptop restarted (01:11, 02:55).
+  Split 2 was 76-77 % into epoch 5; split 3 never started; the suite watcher died too.
+- df-analyze `dfa-traintest2` **main results are complete** (written 00:53: tuning + holdout + 5-fold for dummy, knn,
+  lgbm, lr x none/assoc/pred, `results/test00/final_performances_00.csv`); only the adaptive-error step on lr was cut.
+  df-analyze has no resume, so it reruns in full: `overnight-1124/run-dfanalyze-uncapped3.ps1`, out `dfa-traintest3`,
+  status `dfanalyze-traintest3.status` (same args, 4 workers, below-normal priority; about 4 h).
+- LoRA: `overnight-1124/run-lora-splits23-resume.ps1`, code 38ff76d. Split 2 resumed from its epoch-4 checkpoint
+  ("4 epochs done, 4316 updates"; same split 8629/957/3734; val so far 94.0/94.7/97.0/98.1 %), out
+  `ucf101-vjepa2-lora-split2-resume`; then split 3 from scratch, out `ucf101-vjepa2-lora-split3`. About 1.5 h + 5 h.
+- Suite watcher `overnight-1124/run-suite-after-jobs2.ps1` runs the full CPU suite after both finish (log in `overnight-1124/suite`).
+- All three run in their own minimized PowerShell windows (started 05:55 by git-bash clock). Next: record split 2/3 test
+  results with the group bootstrap, the df-analyze summary, and the suite line.
+
 ### 2026-11-24 - Final integration, real-feature runs, final talk deck
 - Full CPU suite on `video/merge-useful` (CUDA hidden): **2869 passed, 5 skipped, 6 deselected, 105 warnings in 1553.06s**;
   seed studies: **6 passed, 2874 deselected in 417.12s**; `pip check`: No broken requirements found.
