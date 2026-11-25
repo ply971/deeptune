@@ -280,3 +280,11 @@
 
 ### P-124 · ML Critic (via V-074) · 2026-11-16 · chapters quality score
 Before claiming quality, score chapters.py against PySceneDetect (BSD-3, comparator only, not a dependency) on a small licence-checked shot-boundary set: boundary precision/recall/F1 at +-2 frames by cut type, with CIs. Add a grey-level/edge "slides" mode for talks. Cost M. Status: proposed, not started.
+
+### P-125 · ml-critic · 2026-11-25 06:34
+- Idea: test whether the background-reliance score can *detect* reliance, using the Phase 2 `scene_bias` task. Train r3d_18 (and a single-frame model) on the biased train split and on an unbiased split. Score the unbiased test with masks from `masks.npz`. Report the ratio, a centre-prior baseline and a mask-permutation baseline, with video-cluster bootstrap CIs and a paired comparison.
+- Why: today the score is only shown >1 on `untrimmed`, where the scene carries no label (random family per video) and the blob is the only moving thing. That cannot show the score drops when a model uses the scene. Without this, "measures background reliance" is unvalidated (construct validity). The protocol follows Choi et al. NeurIPS 2019, which PLAN cites.
+- Cost: S-M. The data generator, masks and study script exist, so this is GPU runs plus one study mode. No new dependencies.
+- Risk: the biased model may still use the blob (bias < 1). Sweep the bias level (0.5/0.8/0.95).
+- Fits depth-first: yes. It is the Phase 6 "done when" evidence (V-078) and needs no CtxPL.
+- Status: open

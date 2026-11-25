@@ -17,11 +17,45 @@ Keep entries short and factual. This is the handoff between sessions.
 | 3 Temporal models | merged (B2); target reworded by the user; GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `569790b` |
 | 4 Timeline + CtxPL localisation + unsupervised | A + C merged (review V-061); timeline measured on the GPU (r3d_18 mAP@0.5 0.600, synthetic untrimmed task); B (CtxPL) not started, optional (user, 2026-11-13) | full suite 2361 passed, 5 skipped at merge (CPU) | `3552eca`, `8c12c9c` |
 | 5 Evaluation | merged (B3); 5-fold assurance report, `check.ps1`, GPU and real-video gate open | full suite 1656 passed, 5 skipped (CPU) | `cb5d761` |
-| 6 Explainability & background reliance | not started | | |
+| 6 Explainability & background reliance | built on `video/P6-background-reliance` (reliance score + scene-bias validation, review fixes in); full suite and merge pending | branch suite pending | `ed19da4` (branch) |
 | 7 GUI | mostly done through G1/G2: every CLI flag reachable from the app (coverage test), Evaluate & Benchmarks page, Analyse Video page | in the full suite | `1eff3ff`, `52d0325` |
 | 8 GPU experiments, CtxPL reproduction, report | not started | | |
 
 ## Session log
+
+### 2026-11-25 (afternoon) - Results recorded, final deck redesigned, live demo rehearsed (Claude Code)
+- Full CPU suite on `video-analysis` `c8b9793` (CUDA hidden): **2881 passed, 5 skipped, 105 warnings in 2699.80s (0:44:59)**.
+- **LoRA splits 2 and 3** (split-1 recipe: V-JEPA 2 ViT-L, LoRA rank 16, 2.66 M trainable = 0.87 %, 5 epochs, seed 0,
+  best epoch on grouped val, test scored once): split 2 **96.92 %** (3,619/3,734; group bootstrap over 707 groups,
+  2,000 draws: 95 % CI 95.8-97.9), split 3 **97.35 %** (3,598/3,696; CI 96.3-98.3). With split 1 (97.94 %):
+  **3-split mean 97.4 % (SD 0.5)**, against 92.8 % for the frozen ensemble on the same splits. One seed per split.
+  Outputs `D:/DeepTuneBenchmarks/results/ucf101-vjepa2-lora-split2-resume/` and `.../ucf101-vjepa2-lora-split3/`.
+- **df-analyze rerun 3** (`results/ucf101-dfanalyze01/dfa-traintest3`, 05:55-11:57, main results complete): holdout
+  (split-1 test actors) accuracy lr 93.0 %, kNN 91.6 %, LightGBM 89.6 %, dummy 0.8 % (no selection; assoc/pred within
+  0.5 points). Our linear head on the same frozen pair: 92.3 %.
+- **Scene-bias check of the background-reliance score** (P6 branch; `D:/DeepTuneBenchmarks/results/p6-scene-bias-reliance/`):
+  synthetic left/right clips, background matches the class in 90 % of dev clips and 50 % of the 400 test clips;
+  Grad-CAM on 200 test clips per model. Heat on the object vs an even spread (geometric mean, 95 % CI): mean pooling
+  0.54 (0.48-0.61, test 50 %), CNN+RNN 0.48 (0.41-0.56, test 50 %), TSM 2.36 (2.28-2.44, test 100 %); TSM is
+  2.64x the centre prior, 3.75x the other-mask baseline and 2.86x random weights.
+- Explain sanity check rerun on the three Nov 24 clips with the current code: same verdicts (Archery passed 0.24;
+  BalanceBeam 0.56 and BaseballPitch 0.60 failed). With six more unseen clips (all passed): 7 of 9 real clips pass.
+- **Final deck redesigned** (v22, 20 slides) and notes page v8. It has the three-split result, a "shortcut" slide
+  (strips of `scene_bias_test_00059` with the object mask outlined) and a live-demo slide. "What did not work" stays a
+  backup slide after "Thank you. Questions?" (the user's Nov 24 request). Sources in `.artifacts/deck-final/` (not committed).
+- **Live demo rehearsed in the real app** (CPU, GPU hidden) by `deeptune-demo/presentation/final/rehearse_gui.py`:
+  - Find chapters on `five_scenes.mp4`: 1.2 s, 5 chapters at the true joins.
+  - Search "a baby crawling on the floor": 15.7 s, top five all BabyCrawling, #1 `g22_c02` at 87 %.
+  - Show in Analyse Video, then predict and explain with the R3D-18 run: 17.5 s, BabyCrawling 78.9 %, sanity passed.
+    The clip's group was not in that run's training data.
+- Demo kit: presenter sheet `deeptune-demo/FINAL_DEMO.md` and launcher `deeptune-demo/start_final_demo.ps1`
+  (CPU, HF offline, opens on the five-scene video). The rehearsal saved the app's settings (video modality, runs folder).
+  The R3D-18 run folder's date was updated so it is first in the run list.
+- Board: reviews V-078 and V-079 (H1 hardening) committed with this entry.
+- Open:
+  - H1 (`video/H1-hardening` `6a74b50`, V-079 fixes in) needs a green full suite, then merge.
+  - P6 (`video/P6-background-reliance` `ed19da4`) needs a green full suite, then merge.
+  - Ask the user before each long suite run.
 
 ### 2026-11-25 - LoRA splits 2/3 and df-analyze restarted after last night's stop
 - 01:09 the user stopped everything (`overnight-1124/paused-pids.txt`), then the laptop restarted (01:11, 02:55).
