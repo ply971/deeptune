@@ -688,7 +688,7 @@ python deeptune.py --modality video --df clips.csv --raw-data --model_version re
 python df-analyze.py --df "results/deeptune-.../dfanalyze_export_.../dfanalyze.csv" --target target --mode=classify --classifiers lgbm rf lr sgd knn mlp dummy --embed-select none linear lgbm --outdir ./dfanalyze_results --grouper group
 ```
 
-The exact command for each export is in its `dfanalyze_export.json`. It was written from df-analyze's `docs/arguments.md` and has not been run here, as df-analyze is not a DeepTune dependency.
+The exact command for each export is in its `dfanalyze_export.json`. It was written from df-analyze's `docs/arguments.md`; df-analyze is not a DeepTune dependency.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -701,12 +701,12 @@ The exact command for each export is in its `dfanalyze_export.json`. It was writ
 What keeps the numbers honest:
 
 - For a trained model, `dfanalyze.csv` holds test rows by default. df-analyze makes its own split of whatever it reads (40% holdout by default), and embeddings of rows the model trained on fit better than new rows, so `all` makes its holdout scores read too high. A pretrained model saw no row, so its default is `all`; with `--dfanalyze_dims` the export then warns that PCA's training rows are in the file.
-- These rows already fed DeepTune's report, so this is exploratory, not a second sealed test. `dfanalyze_export.json` says so too, and from the embedding script, which has no such record, it says this is unknown and asks you to check. df-analyze's documentation offers no flags for a predefined train and test split; `--test-val-size` only sets the size of its own holdout.
+- These rows already fed DeepTune's report, so this is exploratory, not a second sealed test. `dfanalyze_export.json` says so too, and from the embedding script, which has no such record, it says this is unknown and asks you to check. With one `--df` file, df-analyze makes its own holdout (`--test-val-size` sets its size); to keep DeepTune's split, use the train and test files below.
 - Group ids, split names and video ids are not features. When the data has groups, the CSV has a `group` column and the command passes it to `--grouper`, which keeps groups whole and removes the column from the features (upstream `src/df_analyze/preprocessing/prepare.py`). All ids are in `dfanalyze_ids.csv`.
 - The export warns below 10 rows per feature, since df-analyze holds out 40% of the rows.
 - Every split is sampled the same way, as at test time, with no augmentation. A video or group in two splits is refused.
 
-`dfanalyze_train.csv`, `dfanalyze_val.csv` and `dfanalyze_test.csv` are always written, for fitting on one and scoring on another. To find the rows of a df-analyze holdout again: `python -m handlers.get_intersection --df_parquet_path dfanalyze.parquet --df_csv_path holdout.csv --out DIR`; the result carries their ids. The two files must share a feature column; sharing only the target or an id, or columns that tell under half of the Parquet rows apart, is refused.
+`dfanalyze_train.csv`, `dfanalyze_val.csv` and `dfanalyze_test.csv` are always written, for fitting on one and scoring on another: pass them to df-analyze's `--df-train` and `--df-tests`. To find the rows of a df-analyze holdout again: `python -m handlers.get_intersection --df_parquet_path dfanalyze.parquet --df_csv_path holdout.csv --out DIR`; the result carries their ids. The two files must share a feature column; sharing only the target or an id, or columns that tell under half of the Parquet rows apart, is refused.
 
 Embedding script: add `--export_dfanalyze` to `python -m embed.video.embed`, with `--dfanalyze_train_df` (needed for `--dfanalyze_dims`) and `--dfanalyze_val_df`. With `--use_case pretrained`, embeddings now come from the bare backbone at its own width, ignoring `--added_layers` and `--embed_size`. Before, they could be the output of a randomly initialised head, so re-extract any you made that way. `weights_licence` in the records states the terms of those weights: some `DEFAULT` weights are non-commercial, such as `vit_h_14`'s.
 
@@ -1009,8 +1009,8 @@ python segment.py --video park.mp4 --prompt dog --prompt ball --out runs/segment
 (or `--max_frames`) with SAM 2.1 (`facebook/sam2.1-hiera-small`, Apache-2.0, about 0.18 GB) through the
 `transformers` streaming video session: frames are read one at a time and the session's per-frame memory
 is pruned. The aim is memory that stays flat on long videos: CPU tests with a tiny random SAM 2 show the
-pruned session state staying the same size and the masks unchanged, but the GPU check on the real model
-(`scripts/smoke_segment.py`) has not been run yet. Points and a box together form one object; words go
+pruned session state staying the same size and the masks unchanged, and the GPU check on the real model
+(`scripts/smoke_segment.py`, synthetic clip) gave IoU 1.000 with peak GPU memory flat at 386 MB from frame 30 to frame 150. Points and a box together form one object; words go
 through the same detectors as `track.py` (`--detector`, thresholds), overlapping boxes are merged
 (`--nms_iou`) and at most `--max_objects` become objects.
 

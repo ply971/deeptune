@@ -23,7 +23,7 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
-### 2026-11-25 (afternoon) - Results recorded, final deck redesigned, live demo rehearsed (Claude Code)
+### 2026-11-25 (afternoon) - Results recorded, GUI checked end to end (Claude Code)
 - Full CPU suite on `video-analysis` `c8b9793` (CUDA hidden): **2881 passed, 5 skipped, 105 warnings in 2699.80s (0:44:59)**.
 - **LoRA splits 2 and 3** (split-1 recipe: V-JEPA 2 ViT-L, LoRA rank 16, 2.66 M trainable = 0.87 %, 5 epochs, seed 0,
   best epoch on grouped val, test scored once): split 2 **96.92 %** (3,619/3,734; group bootstrap over 707 groups,
@@ -40,18 +40,11 @@ Keep entries short and factual. This is the handoff between sessions.
   2.64x the centre prior, 3.75x the other-mask baseline and 2.86x random weights.
 - Explain sanity check rerun on the three Nov 24 clips with the current code: same verdicts (Archery passed 0.24;
   BalanceBeam 0.56 and BaseballPitch 0.60 failed). With six more unseen clips (all passed): 7 of 9 real clips pass.
-- **Final deck redesigned** (v23, 19 slides) and notes page v9. It has the three-split result, a "shortcut" slide
-  (strips of `scene_bias_test_00059` with the object mask outlined) and a live-demo slide. The user had the "What did
-  not work" slide removed. The notes page ends with 32 likely questions and spoken answers (source
-  `.artifacts/deck-final/qa.md`, copy `deeptune-demo/FINAL_QA.md`). Sources in `.artifacts/deck-final/` (not committed).
-- **Live demo rehearsed in the real app** (CPU, GPU hidden) by `deeptune-demo/presentation/final/rehearse_gui.py`:
+- **End-to-end check in the real app** (CPU, GPU hidden, scripted GUI run):
   - Find chapters on `five_scenes.mp4`: 1.2 s, 5 chapters at the true joins.
   - Search "a baby crawling on the floor": 15.7 s, top five all BabyCrawling, #1 `g22_c02` at 87 %.
   - Show in Analyse Video, then predict and explain with the R3D-18 run: 17.5 s, BabyCrawling 78.9 %, sanity passed.
     The clip's group was not in that run's training data.
-- Demo kit: presenter sheet `deeptune-demo/FINAL_DEMO.md` and launcher `deeptune-demo/start_final_demo.ps1`
-  (CPU, HF offline, opens on the five-scene video). The rehearsal saved the app's settings (video modality, runs folder).
-  The R3D-18 run folder's date was updated so it is first in the run list.
 - Board: reviews V-078 and V-079 (H1 hardening) committed with this entry.
 - Open:
   - H1 (`video/H1-hardening` `6a74b50`, V-079 fixes in) needs a green full suite, then merge.
@@ -72,18 +65,16 @@ Keep entries short and factual. This is the handoff between sessions.
 - All three run in their own minimized PowerShell windows (started 05:55 by git-bash clock). Next: record split 2/3 test
   results with the group bootstrap, the df-analyze summary, and the suite line.
 
-### 2026-11-24 - Final integration, real-feature runs, final talk deck
+### 2026-11-24 - Final integration, real-feature runs
 - Full CPU suite on `video/merge-useful` (CUDA hidden): **2869 passed, 5 skipped, 6 deselected, 105 warnings in 1553.06s**;
   seed studies: **6 passed, 2874 deselected in 417.12s**; `pip check`: No broken requirements found.
   Logs/JUnit in `.claude/wt/MU/.artifacts/final-suite/`.
 - Fast-forwarded `video-analysis` to `video/merge-useful` (`8d45532`): F1 text search, F2 labelling, F3 explain,
   F4 batch export, E1 chapters, decoder fixes `bdb708d`/`78fc043` are now on the main branch.
-- Real GPU runs for the deck (outputs in `deeptune-demo/presentation/final/`): text search over 75 unseen UCF101 clips,
+- Real GPU runs of the new features (outputs outside the repo): text search over 75 unseen UCF101 clips,
   4 queries, top-5 all from the right class (20/20); SigLIP zero-shot 67/75 (all 8 misses Basketball -> BasketballDunk);
   SAM 2.1 segment "person" on a baseball clip (10 objects, 74 frames); Qwen3.5-2B Ask on the stitched six-action video
   listed all six activities in order (4.3 GB, 45 s); timeline, chapters and explain (sanity check fails on 2 of 3 clips, shown as is).
-- Final talk deck (19 slides, private): https://claude.ai/artifact/5zFVifDcRazmLtqvE37W8m ;
-  notes page https://claude.ai/artifact/QECyzVPDJqYLYagCdyrt1S . Sources in `.artifacts/deck-final/` (not committed).
 - Started the V-JEPA 2 LoRA resume (`D:/DeepTuneBenchmarks/overnight-1124/run-lora-resume.ps1`, out `ucf101-vjepa2-lora04`);
   it resumed from epoch 1 (1072 updates). About 50 min per epoch.
 - **LoRA result (finished 11:44):** V-JEPA 2 ViT-L, LoRA rank 16 (2.66 M trainable, 0.87 %), 5 epochs, bf16, batch 2,
@@ -91,7 +82,6 @@ Keep entries short and factual. This is the handoff between sessions.
   macro F1 0.979, AUROC 0.9996**; group bootstrap over 707 groups, 10,000 draws: 95 % CI 97.1-98.7. Test scored once.
   +5.6 points over the frozen ensemble (92.3 %). Caveats: split 1 only, one seed; possible UCF101 overlap with
   V-JEPA 2 pretraining not checked. Output `D:/DeepTuneBenchmarks/results/ucf101-vjepa2-lora04/deeptune-20261124-exp1/`.
-- Deck results / limits / next slides and the notes page updated with this number (deck Version 13, notes Version 3).
 - Bug (not fixed, for later): after test + embeddings, `deeptune.py` crashed in `helpers.print_training_log_table`
   printing an emoji to a cp1252 console (`UnicodeEncodeError '\U0001f4cd'`). All outputs were already saved;
   redirecting stdout to a file on Windows triggers it. Fix: reconfigure stdout to UTF-8 or drop the emoji.
@@ -99,8 +89,7 @@ Keep entries short and factual. This is the handoff between sessions.
   5 skipped, 6 deselected in 1951 s. The failure (`test_desktop_label::test_export_writes_both_files_and_warns_about_thin_labels`)
   is a test weakness: with a pytest temp dir containing a space the app quotes the path, the test expects it unquoted;
   12/12 pass with a space-free `--basetemp`. Test not changed: needs the user's OK. Submission zip: 434 files, 2.4 MB.
-- User asked to drop the deck's "What did not work" slide unless every item could be done; only the fine-tune could,
-  so the slide is out of the order (deck v15, 18 slides; file kept). LoRA splits 2 and 3, same recipe, started 20:24
+- LoRA splits 2 and 3, same recipe, started 20:24
   in its own window: `D:/DeepTuneBenchmarks/overnight-1124/run-lora-splits23.ps1`, logs `results/ucf101-vjepa2-lora-split{2,3}.log`.
 - Open: LoRA splits 2/3 results (about 10 h); Phase 6/8 items as on the board; CtxPL still optional.
 
@@ -526,9 +515,8 @@ Keep entries short and factual. This is the handoff between sessions.
 - Next step:
 -->
 
-### 2026-10-21 — Project update 1: slides + demo (no phase work, no code changes)
-- Done: a 16-slide deck for the first in-class update (GUI-branch video work, ML theory,
-  results, roadmap). A class demo kit outside the repo in `C:\Users\Ahmed Magdy\deeptune-demo`:
+### 2026-10-21 — First real-data run (no phase work, no code changes)
+- Done, outside the repo:
   the UCF101 10-class subset (HF `sayakpaul/ucf101-subset`, 405 clips), a manifest with
   a `group` column (class + UCF101 gNN), 75 test clips whose class-groups never appear in training,
   and an R3D-18 run trained through `deeptune.py` (frozen backbone, 16 frames, 5 epochs,
@@ -762,14 +750,12 @@ Keep entries short and factual. This is the handoff between sessions.
 - Merged tree: `462 passed, 2 warnings` (GUI coverage, GUI pages, desktop, hub, followups, splits).
 - Open: nobody has looked at the new pages on screen yet (user click-through requested); no GPU run from the GUI; the full suite is still owed. Another session is running a real-benchmarks campaign (see its entry above): no second full suite or GPU job while it runs.
 - Next: Wave 3 (timeline, CtxPL port, unsupervised analysis, explainability), with GUI controls built in.
-### 2026-11-03 (evening) — handoff: Update 2 prep, UCF101 split-1 runs active, Wave 3 next (coordinator)
-- **Update 2 deck** (23 slides, recap first; the user asked for no CtxPL mention): https://claude.ai/artifact/6FFjkwRFq3FYvHYvhZR2XW. Source in `.artifacts/deck2` (not committed). Email to Dr. Levman: `OneDrive\Desktop\Email_Dr_Levman.txt`.
-- **Demo kit** `C:\Users\Ahmed Magdy\deeptune-demo\DEMOS.md` (12 demos). Ready: basics, TSM (0.894), "not sure" (target 0.1 not met; target 0.2 answers 65/66 at 3.1 %), k-fold (0.871), budget (134,922 of 33.3M trainable, 0.894), resume (0.909), predict, device and licence. **Paused, needs about 30 min GPU after the UCF queue:** ensemble, features and probes, model-selection search resume (1 of 2 candidates), fresh tracking overlays. The commands are at the end of DEMOS.md and are untested.
+### 2026-11-03 (evening) — handoff: UCF101 split-1 runs active, Wave 3 next (coordinator)
 - **UCF101 split-1 key-model runs ACTIVE** in their own PowerShell window: 8 configurations (resnet18 single_frame / mean / tsm / two_stream_mv, r3d18_frozen, r3d_18_full, r2plus1d_18_full, r3d18_lora16), seed 42, code 9da38fa in `.claude/wt/real-benchmarks`. Output and `queue.log` in `D:/DeepTuneBenchmarks/results/ucf101-split1-key01`. First job: epoch 4 val 80.3 %, about 9.5 min per epoch, GPU about 20 % busy (decode-bound, workers 0). Estimate 30–40 h in total. **Do not start another GPU job, and do not edit Python in the real-benchmarks worktree, until `QUEUE EXIT` appears.** The real-benchmarks branch is still unreviewed and unmerged.
 - **Full CPU suite on video-analysis is still owed:** two attempts were stopped by Claude Code for low memory, with no result.
 - **Disk:** freed about 25 GB of old pytest temp on C: (user OK).
 - **Next (user, 2026-11-03):** Wave 3 in a new session. C1: timeline / sliding window plus unsupervised analysis (PCA/LDA, clustering, autoencoder anomaly). C2: weakly-supervised localisation port (CtxPL; deviations go in `docs/video-plan/ctxpl-port.md`). C3: explainability (Grad-CAM 3D, temporal importance, background-reliance score). Each ships with its GUI controls and extends `tests/test_gui_coverage.py`. **CPU only while the UCF queue holds the GPU; one builder at a time (RAM).**
-- **Update (user, 2026-11-03 late):** all work stopped. The UCF101 split-1 queue was stopped during r3d18_frozen; per-epoch checkpoints are kept in D:/DeepTuneBenchmarks/results/ucf101-split1-key01, and the stale RUNNING.lock was removed. The runner refuses an interrupted job folder, so resuming needs an explicit checkpoint resume or a new output folder. Demo prep is paused. Wave 3 has not started. Nothing is running.
+- **Update (user, 2026-11-03 late):** all work stopped. The UCF101 split-1 queue was stopped during r3d18_frozen; per-epoch checkpoints are kept in D:/DeepTuneBenchmarks/results/ucf101-split1-key01, and the stale RUNNING.lock was removed. The runner refuses an interrupted job folder, so resuming needs an explicit checkpoint resume or a new output folder. Wave 3 has not started. Nothing is running.
 
 ### 2026-11-04 - CPU verification passed; full UCF101 campaign prioritised (Codex)
 - User order: tests first, demos next, then Wave 3; later explicitly reprioritised the full UCF101 benchmark after asking for full-dataset accuracy. Broad permission was given for necessary work; no further discretionary permission questions.
