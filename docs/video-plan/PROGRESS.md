@@ -23,6 +23,19 @@ Keep entries short and factual. This is the handoff between sessions.
 
 ## Session log
 
+### 2026-11-29 - Docs checked against the code; final UCF101 results made reproducible from the repo (Claude Code)
+- Pushed `video-analysis` (it had been 85 commits ahead of the fork since 2026-11-13).
+- Doc check: README said df-analyze has no train/test flags (it has `--df-train` / `--df-tests`), that df-analyze had
+  not been run, and that the SAM 2.1 GPU check had not been run; all three corrected. Class deck, demo-kit and private
+  link notes removed from PROGRESS and the board (unrelated to the project).
+- The final LoRA, df-analyze and manifest steps lived only in scripts outside the repo. Added
+  `experiments/ucf101-data/make_ucf101_manifests.py` (standalone copy of `prepare_ucf` from `video/real-benchmarks`,
+  rebuilt all six manifests and protocol.json identical to the originals), `ucf101-accuracy/run-lora.ps1` (settings
+  checked against the runs' cli_arguments.json), `ucf101-accuracy/lora_group_ci.py` (reproduces splits 2/3
+  metric_intervals.csv exactly and split 1's 97.1-98.7), `ucf101-dfanalyze/run-dfanalyze.ps1`, and READMEs.
+- Trained weights stay off GitHub (27 GB on D:, by the no-weights rule); for the final submission: metrics bundle in
+  the zip, best models by link.
+
 ### 2026-11-25 (afternoon) - Results recorded, GUI checked end to end (Claude Code)
 - Full CPU suite on `video-analysis` `c8b9793` (CUDA hidden): **2881 passed, 5 skipped, 105 warnings in 2699.80s (0:44:59)**.
 - **LoRA splits 2 and 3** (split-1 recipe: V-JEPA 2 ViT-L, LoRA rank 16, 2.66 M trainable = 0.87 %, 5 epochs, seed 0,
